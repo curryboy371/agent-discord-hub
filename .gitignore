@@ -1,0 +1,16 @@
+# Runtime data (channel registry)
+.bot-data/
+
+# Secrets
+.env
+.env.local
+.env.*.local
+
+# Per-user agent data
+.claude/
+
+# Dependencies and editors
+node_modules/
+.vscode/
+.idea/
+.DS_Store

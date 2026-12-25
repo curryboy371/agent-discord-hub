@@ -1,0 +1,46 @@
+{
+  "version": "0.1.0",
+  "compilerOptions": {
+    "lib": [
+      "deno.window"
+    ],
+    "strict": true
+  },
+  "lint": {
+    "rules": {
+      "tags": [
+        "recommended"
+      ]
+    },
+    "exclude": [
+      "node_modules/",
+      ".git/"
+    ]
+  },
+  "fmt": {
+    "useTabs": false,
+    "lineWidth": 100,
+    "indentWidth": 2,
+    "semiColons": true,
+    "singleQuote": false,
+    "proseWrap": "preserve",
+    "exclude": [
+      "node_modules/",
+      ".git/"
+    ]
+  },
+  "tasks": {
+    "start": "deno run --allow-all main.ts",
+    "dev": "deno run --allow-all --watch main.ts",
+    "lint": "deno lint",
+    "fmt": "deno fmt",
+    "check": "deno check main.ts",
+    "test": "deno test --allow-all tests/"
+  },
+  "imports": {
+    "discord.js": "npm:discord.js@14.14.1",
+    "@anthropic-ai/claude-agent-sdk": "npm:@anthropic-ai/claude-agent-sdk@0.3.353",
+    "zod": "npm:zod@4.3.6",
+    "@modelcontextprotocol/sdk/": "npm:/@modelcontextprotocol/sdk@1.32.3/"
+  }
+}
