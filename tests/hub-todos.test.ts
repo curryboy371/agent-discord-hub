@@ -82,8 +82,8 @@ function setup(options: Options = {}) {
 
 Deno.test("the board lists the todos by number and offers each one in its menus", () => {
   const view = boardView("gr-sound-agent", [
-    { id: 11, channelId: "c1", number: 1, text: "tidy the volume table", createdAt: "" },
-    { id: 14, channelId: "c1", number: 4, text: "add the\nmissing   test cases", createdAt: "" },
+    { id: 11, channelId: "c1", number: 1, text: "tidy the volume table", createdAt: "", runAt: null },
+    { id: 14, channelId: "c1", number: 4, text: "add the\nmissing   test cases", createdAt: "", runAt: null },
   ]);
   assertEquals(view.title, "📌 할 일 · gr-sound-agent (2)");
   assertEquals(view.lines, ["**1.** tidy the volume table", "**4.** add the missing test cases"]);
@@ -91,7 +91,7 @@ Deno.test("the board lists the todos by number and offers each one in its menus"
 });
 
 Deno.test("long todos are cut on the board: 150 characters in the list, 100 in a menu entry", () => {
-  const view = boardView("app", [{ id: 1, channelId: "c1", number: 12, text: "x".repeat(400), createdAt: "" }]);
+  const view = boardView("app", [{ id: 1, channelId: "c1", number: 12, text: "x".repeat(400), createdAt: "", runAt: null }]);
   assertEquals(view.lines[0], `**12.** ${"x".repeat(149)}…`);
   assertEquals(view.options[0].label.length, 100);
   assertEquals(view.options[0].label, `12. ${"x".repeat(95)}…`);

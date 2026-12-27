@@ -29,7 +29,7 @@ function setup(options: { add?: AddTodoResult } = {}) {
       add: (_channelId, text) => {
         todoTexts.push(text);
         return Promise.resolve(
-          options.add ?? { ok: true, todo: { id: 7, channelId: "c1", number: 3, text, createdAt: "" }, pinned: null },
+          options.add ?? { ok: true, todo: { id: 7, channelId: "c1", number: 3, text, createdAt: "", runAt: null }, pinned: null },
         );
       },
     },

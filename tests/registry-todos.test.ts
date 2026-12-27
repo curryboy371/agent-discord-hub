@@ -106,3 +106,32 @@ Deno.test("a database from before todos gains the table and the board column and
   assertEquals(reopened.addTodo("c1", "a").number, 1);
   reopened.close();
 });
+
+Deno.test("a todo can carry a run time that is set, changed and cleared", () => {
+  const { registry } = fixture();
+  const plain = registry.addTodo("c1", "a");
+  assertEquals(plain.runAt, null);
+  const timed = registry.addTodo("c1", "b", "2026-12-30T00:00:00.000Z");
+  assertEquals(timed.runAt, "2026-12-30T00:00:00.000Z");
+  assertEquals(registry.listTimedTodos().map((t) => t.id), [timed.id]);
+  assertEquals(registry.setTodoRunAt(plain.id, "2026-12-29T00:00:00.000Z"), true);
+  assertEquals(registry.listTimedTodos().map((t) => t.id), [plain.id, timed.id]);
+  assertEquals(registry.setTodoRunAt(timed.id, null), true);
+  assertEquals(registry.getTodo(timed.id)!.runAt, null);
+  assertEquals(registry.listTimedTodos().map((t) => t.id), [plain.id]);
+  assertEquals(registry.setTodoRunAt(9999, null), false);
+  registry.close();
+});
+
+Deno.test("a database made before run times opens, and its todos have none", () => {
+  const { base, dbPath, registry } = fixture();
+  registry.addTodo("c1", "old todo");
+  registry.close();
+  const older = new DatabaseSync(dbPath);
+  older.exec("ALTER TABLE todos DROP COLUMN run_at");
+  older.close();
+  const reopened = new ChannelRegistry(dbPath, base);
+  assertEquals(reopened.listTodos("c1").map((t) => [t.text, t.runAt]), [["old todo", null]]);
+  assertEquals(reopened.addTodo("c1", "new", "2026-12-30T00:00:00.000Z").runAt, "2026-12-30T00:00:00.000Z");
+  reopened.close();
+});

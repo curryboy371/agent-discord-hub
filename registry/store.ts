@@ -246,6 +246,14 @@ function addTodoBoardColumn(db: DatabaseSync): void {
   }
 }
 
+/** When a todo runs by itself; databases created before timed todos lack the column. */
+function addTodoRunAtColumn(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info(todos)").all() as unknown as { name: string }[];
+  if (!columns.some((c) => c.name === "run_at")) {
+    db.exec("ALTER TABLE todos ADD COLUMN run_at TEXT");
+  }
+}
+
 /** Work parked for a channel, to run or drop later. */
 export interface TodoRecord {
   /** Unique over all channels; menus use it, so an old menu never reaches a newer todo. */
@@ -255,6 +263,8 @@ export interface TodoRecord {
   number: number;
   text: string;
   createdAt: string;
+  /** When the bot runs it by itself (ISO UTC text); null for a todo that only waits. */
+  runAt: string | null;
 }
 
 interface TodoRow {
@@ -263,6 +273,7 @@ interface TodoRow {
   number: number | bigint;
   text: string;
   created_at: string;
+  run_at: string | null;
 }
 
 function toTodo(row: TodoRow): TodoRecord {
@@ -272,6 +283,7 @@ function toTodo(row: TodoRow): TodoRecord {
     number: Number(row.number),
     text: row.text,
     createdAt: row.created_at,
+    runAt: row.run_at ?? null,
   };
 }
 
@@ -292,6 +304,7 @@ export class ChannelRegistry {
     addBackendColumns(this.db);
     addSessionHygieneColumns(this.db);
     addTodoBoardColumn(this.db);
+    addTodoRunAtColumn(this.db);
     this.baseProjectDir = path.resolve(baseProjectDir);
   }
 
@@ -477,14 +490,14 @@ export class ChannelRegistry {
   }
 
   /** Adds a todo with the channel's next number (the highest one plus one). */
-  addTodo(channelId: string, text: string): TodoRecord {
+  addTodo(channelId: string, text: string, runAt: string | null = null): TodoRecord {
     if (!this.get(channelId)) {
       throw new RegistryError("not-found", `Channel ${channelId} is not registered`);
     }
     const result = this.db.prepare(
-      "INSERT INTO todos (channel_id, number, text, created_at) " +
-        "VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM todos WHERE channel_id = ?), ?, ?)",
-    ).run(channelId, channelId, text, new Date().toISOString());
+      "INSERT INTO todos (channel_id, number, text, created_at, run_at) " +
+        "VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM todos WHERE channel_id = ?), ?, ?, ?)",
+    ).run(channelId, channelId, text, new Date().toISOString(), runAt);
     return this.getTodo(Number(result.lastInsertRowid))!;
   }
 
@@ -518,6 +531,18 @@ export class ChannelRegistry {
   removeTodo(id: number): boolean {
     const result = this.db.prepare("DELETE FROM todos WHERE id = ?").run(id);
     return Number(result.changes) > 0;
+  }
+
+  /** Sets, changes or (null) clears when the todo runs by itself; false when the todo is gone. */
+  setTodoRunAt(id: number, runAt: string | null): boolean {
+    const result = this.db.prepare("UPDATE todos SET run_at = ? WHERE id = ?").run(runAt, id);
+    return Number(result.changes) > 0;
+  }
+
+  /** Every todo that has a run time, earliest first. */
+  listTimedTodos(): TodoRecord[] {
+    const rows = this.db.prepare("SELECT * FROM todos WHERE run_at IS NOT NULL ORDER BY run_at, id").all();
+    return (rows as unknown as TodoRow[]).map(toTodo);
   }
 
   /** The message ID of the channel's pinned todo board; null when it has none. */
