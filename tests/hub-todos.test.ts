@@ -269,3 +269,49 @@ Deno.test("a long todo runs in full; only its announcement is cut to fit one Dis
   assertEquals(t.announced[0], `c1: ▶ **할 일 실행** (1번)\n${"y".repeat(1799)}…`);
   assertEquals(MAX_TODO_TEXT, 4000);
 });
+
+const FUTURE = new Date(2030, 0, 2, 9, 5);
+
+Deno.test("the board shows the time of a timed todo", () => {
+  const view = boardView("app", [
+    { id: 1, channelId: "c1", number: 1, text: "plain", createdAt: "", runAt: null },
+    { id: 2, channelId: "c1", number: 2, text: "timed", createdAt: "", runAt: FUTURE.toISOString() },
+  ]);
+  assertEquals(view.lines, ["**1.** plain", "**2.** ⏰ 01-02 09:05 timed"]);
+  assertEquals(view.options[1].label, "2. ⏰01-02 09:05 timed");
+});
+
+Deno.test("a todo added with a time stores it", async () => {
+  const t = setup();
+  const added = await t.todos.add("c1", "run later", FUTURE);
+  assertEquals(added.ok && added.todo.runAt, FUTURE.toISOString());
+  assertEquals(t.posted.get("m-1")?.lines, ["**1.** ⏰ 01-02 09:05 run later"]);
+});
+
+Deno.test("a time is refused in a manager channel", async () => {
+  const t = setup();
+  const base = t.registry.get("c1")!.projectPath.replace(/\/[^/]+$/, "");
+  Deno.mkdirSync(`${base}/manager`);
+  t.registry.register({ channelId: "m", guildId: "g", projectPath: `${base}/manager`, role: "manager" });
+  assertEquals(await t.todos.add("m", "x", FUTURE), { ok: false, reason: "manager-channel" });
+  const plain = await t.todos.add("m", "x");
+  assertEquals(plain.ok, true);
+  const id = plain.ok ? plain.todo.id : 0;
+  assertEquals(await t.todos.reschedule(id, FUTURE), { ok: false, reason: "manager-channel" });
+});
+
+Deno.test("reschedule sets, changes and clears the time and refreshes the board", async () => {
+  const t = setup();
+  const added = await t.todos.add("c1", "a");
+  const id = added.ok ? added.todo.id : 0;
+  const set = await t.todos.reschedule(id, FUTURE);
+  assertEquals(set.ok && set.todo.runAt, FUTURE.toISOString());
+  assertEquals(t.posted.get("m-1")?.lines, ["**1.** ⏰ 01-02 09:05 a"]);
+  const later = new Date(2030, 0, 3, 10, 0);
+  const changed = await t.todos.reschedule(id, later);
+  assertEquals(changed.ok && changed.todo.runAt, later.toISOString());
+  const cleared = await t.todos.reschedule(id, null);
+  assertEquals(cleared.ok && cleared.todo.runAt, null);
+  assertEquals(t.posted.get("m-1")?.lines, ["**1.** a"]);
+  assertEquals(await t.todos.reschedule(9999, FUTURE), { ok: false, reason: "not-found" });
+});

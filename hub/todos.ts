@@ -5,6 +5,7 @@ import * as path from "https://deno.land/std@0.208.0/path/mod.ts";
 import type { ChannelRegistry, TodoRecord } from "../registry/store.ts";
 import type { ChannelRunner } from "./runner.ts";
 import type { PendingKind, SessionGate } from "./session-gate.ts";
+import { formatRunAt } from "./todo-time.ts";
 
 /** A Discord menu holds 25 entries, and each todo is one entry. */
 export const MAX_TODOS = 25;
@@ -34,9 +35,12 @@ function oneLine(text: string, max: number): string {
 export function boardView(folder: string, todos: readonly TodoRecord[]): TodoBoardView {
   return {
     title: `📌 할 일 · ${folder} (${todos.length})`,
-    lines: todos.map((t) => `**${t.number}.** ${oneLine(t.text, LINE_MAX)}`),
+    lines: todos.map((t) => {
+      const when = t.runAt ? `⏰ ${formatRunAt(t.runAt)} ` : "";
+      return `**${t.number}.** ${when}${oneLine(t.text, LINE_MAX)}`;
+    }),
     options: todos.map((t) => {
-      const prefix = `${t.number}. `;
+      const prefix = `${t.number}. ${t.runAt ? `⏰${formatRunAt(t.runAt)} ` : ""}`;
       return { id: t.id, label: `${prefix}${oneLine(t.text, OPTION_LABEL_MAX - prefix.length)}` };
     }),
   };
@@ -56,6 +60,7 @@ export interface TodoDeps {
     ChannelRegistry,
     | "get"
     | "addTodo"
+    | "setTodoRunAt"
     | "getTodo"
     | "findTodo"
     | "listTodos"
@@ -76,7 +81,11 @@ export interface TodoDeps {
 export type AddTodoResult =
   /** `pinned`: whether a newly posted board was pinned; null when no new board was posted. */
   | { ok: true; todo: TodoRecord; pinned: boolean | null }
-  | { ok: false; reason: "empty" | "too-long" | "full" | "not-registered" };
+  | { ok: false; reason: "empty" | "too-long" | "full" | "not-registered" | "manager-channel" };
+
+export type RescheduleResult =
+  | { ok: true; todo: TodoRecord }
+  | { ok: false; reason: "not-found" | "manager-channel" };
 
 export type RunTodoResult =
   | { kind: "not-found" }
@@ -101,13 +110,15 @@ export class TodoService {
 
   constructor(private readonly deps: TodoDeps) {}
 
-  async add(channelId: string, text: string): Promise<AddTodoResult> {
+  async add(channelId: string, text: string, runAt: Date | null = null): Promise<AddTodoResult> {
     const trimmed = text.trim();
     if (!trimmed) return { ok: false, reason: "empty" };
     if (trimmed.length > MAX_TODO_TEXT) return { ok: false, reason: "too-long" };
-    if (!this.deps.registry.get(channelId)) return { ok: false, reason: "not-registered" };
+    const record = this.deps.registry.get(channelId);
+    if (!record) return { ok: false, reason: "not-registered" };
+    if (runAt && record.role === "manager") return { ok: false, reason: "manager-channel" };
     if (this.deps.registry.countTodos(channelId) >= MAX_TODOS) return { ok: false, reason: "full" };
-    const todo = this.deps.registry.addTodo(channelId, trimmed);
+    const todo = this.deps.registry.addTodo(channelId, trimmed, runAt ? runAt.toISOString() : null);
     return { ok: true, todo, pinned: await this.refreshBoard(channelId) };
   }
 
@@ -127,6 +138,17 @@ export class TodoService {
     if (!todo || !this.deps.registry.removeTodo(id)) return null;
     await this.refreshBoard(todo.channelId);
     return todo;
+  }
+
+  /** Sets, changes or (null) clears the time a todo runs by itself, and refreshes the board. */
+  async reschedule(id: number, runAt: Date | null): Promise<RescheduleResult> {
+    const { registry } = this.deps;
+    const todo = registry.getTodo(id);
+    if (!todo) return { ok: false, reason: "not-found" };
+    if (runAt && registry.get(todo.channelId)?.role === "manager") return { ok: false, reason: "manager-channel" };
+    if (!registry.setTodoRunAt(id, runAt ? runAt.toISOString() : null)) return { ok: false, reason: "not-found" };
+    await this.refreshBoard(todo.channelId);
+    return { ok: true, todo: registry.getTodo(id)! };
   }
 
   /** Runs the todo's text in its channel, like a message of the person (or a task of the manager). */

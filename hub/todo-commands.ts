@@ -80,6 +80,8 @@ function addReply(result: AddTodoResult, folder: string | null): string {
         return `할 일이 가득 찼어요 (최대 ${MAX_TODOS}개). 실행하거나 지운 뒤 추가해 주세요.`;
       case "not-registered":
         return "등록되지 않은 채널이에요.";
+      case "manager-channel":
+        return "매니저 채널의 할 일에는 시각을 정할 수 없어요.";
       default: {
         const unreachable: never = result.reason;
         return unreachable;

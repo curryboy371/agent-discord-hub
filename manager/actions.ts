@@ -323,6 +323,8 @@ export async function addTodo(ctx: ManagerContext, input: { channel: string; tex
       return fail(`Channel ${target.channelId} already has ${MAX_TODOS} todos (the limit). Run or drop one first.`);
     case "not-registered":
       return fail(`Channel ${target.channelId} is not registered.`);
+    case "manager-channel":
+      return fail("A todo of the manager channel cannot have a run time.");
     default: {
       const unreachable: never = added.reason;
       return unreachable;
