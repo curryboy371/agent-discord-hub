@@ -148,6 +148,7 @@ export function managerToolDefs(backends: readonly AgentBackend[]): ManagerToolD
       {
         channel: channelArg,
         text: z.string().describe("The full instruction to run later in that channel"),
+        at: atArg,
       },
       (ctx, args) => addTodo(ctx, args),
     ),

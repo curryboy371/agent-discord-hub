@@ -81,6 +81,26 @@ Deno.test("a real MCP client lists and calls the manager tools with a granted to
   }
 });
 
+Deno.test("the todo tools expose their run time arguments through a real MCP client", async () => {
+  const host = startManagerMcpHost();
+  const grant = host.grant(contextWith("c1"));
+  try {
+    const client = await connect(grant.url, grant.token);
+    try {
+      const { tools } = await client.listTools();
+      const props = (name: string) =>
+        Object.keys((tools.find((t: { name: string }) => t.name === name)?.inputSchema as { properties?: object }).properties ?? {});
+      assert(props("add_todo").includes("at"), props("add_todo").join());
+      for (const key of ["channel", "number", "at"]) assert(props("schedule_todo").includes(key), key);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    grant.release();
+    await host.close();
+  }
+});
+
 Deno.test("a wrong or released token gets 401", async () => {
   const host = startManagerMcpHost();
   const grant = host.grant(contextWith("c1"));

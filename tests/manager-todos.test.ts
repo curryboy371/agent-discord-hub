@@ -170,6 +170,10 @@ Deno.test("schedule_todo sets, changes and clears a time by number", async () =>
   const set = await scheduleTodo(ctx, { channel: "app-a", number: 1, at: tomorrowAt("09:00") });
   assertEquals(set.ok, true);
   assert(registry.listTodos("c1")[0].runAt !== null);
+  const before = registry.listTodos("c1")[0].runAt;
+  const changed = await scheduleTodo(ctx, { channel: "app-a", number: 1, at: tomorrowAt("10:30") });
+  assertEquals(changed.ok, true);
+  assert(registry.listTodos("c1")[0].runAt !== before);
   const cleared = await scheduleTodo(ctx, { channel: "app-a", number: 1 });
   assertEquals(cleared, { ok: true, text: "Todo #1 of c1 has no run time any more; it stays in the list." });
   assertEquals(registry.listTodos("c1")[0].runAt, null);
@@ -180,6 +184,13 @@ Deno.test("schedule_todo reports a missing todo, a bad time and missing todos su
   assertEquals((await scheduleTodo(ctx, { channel: "app-a", number: 9, at: tomorrowAt("09:00") })).ok, false);
   registry.addTodo("c1", "a");
   assertEquals((await scheduleTodo(ctx, { channel: "app-a", number: 1, at: "soon" })).ok, false);
+  const past = await scheduleTodo(ctx, { channel: "app-a", number: 1, at: "2020-01-01 09:00" });
+  assertEquals(past.ok, false);
+  assert(past.text.includes("already past"));
+  registry.addTodo("m", "x");
+  const manager = await scheduleTodo(ctx, { channel: "m", number: 1, at: tomorrowAt("09:00") });
+  assertEquals(manager.ok, false);
+  assert(manager.text.includes("A todo of the manager channel cannot have a run time."), manager.text);
   const without = fixture({ withoutTodos: true });
   assertEquals((await scheduleTodo(without.ctx, { channel: "app-a", number: 1 })).text, "Todos are not available in this bot.");
 });
