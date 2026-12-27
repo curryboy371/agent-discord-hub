@@ -6,12 +6,16 @@ import type { AgentBackend } from "../backends/types.ts";
 import {
   type ActionResult,
   addSchedule,
+  addTodo,
   dispatchTask,
+  dropTodo,
   listChannels,
   listSchedules,
+  listTodos,
   type ManagerContext,
   registerChannel,
   removeSchedule,
+  runTodo,
   setChannelConfig,
   stopChannel,
   unregisterChannel,
@@ -51,6 +55,7 @@ export function toToolResult(result: ActionResult): { content: { type: "text"; t
 }
 
 const channelArg = z.string().describe("Channel ID, or the project folder name (e.g. app-a)");
+const todoNumberArg = z.number().int().describe("The todo's number in that channel, e.g. 2");
 
 /** The manager tools. Argument descriptions name the enabled backends and their values. */
 export function managerToolDefs(backends: readonly AgentBackend[]): ManagerToolDef[] {
@@ -126,6 +131,33 @@ export function managerToolDefs(backends: readonly AgentBackend[]): ManagerToolD
       "Unregister a channel (the manager cannot unregister itself).",
       { channel: channelArg },
       (ctx, args) => unregisterChannel(ctx, args),
+    ),
+    define(
+      "list_todos",
+      "List todos: work that people parked for a channel, to run or drop later. One channel's, or every channel's when no channel is given.",
+      { channel: channelArg.optional() },
+      (ctx, args) => listTodos(ctx, args),
+    ),
+    define(
+      "add_todo",
+      "Park work for a channel as a todo. Nothing runs until someone runs the todo.",
+      {
+        channel: channelArg,
+        text: z.string().describe("The full instruction to run later in that channel"),
+      },
+      (ctx, args) => addTodo(ctx, args),
+    ),
+    define(
+      "run_todo",
+      "Run a channel's todo now, by its number from list_todos. It runs in that channel with its settings and leaves the todo list.",
+      { channel: channelArg, number: todoNumberArg },
+      (ctx, args) => runTodo(ctx, args),
+    ),
+    define(
+      "drop_todo",
+      "Drop a channel's todo without running it, by its number from list_todos.",
+      { channel: channelArg, number: todoNumberArg },
+      (ctx, args) => dropTodo(ctx, args),
     ),
   ];
 }

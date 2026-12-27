@@ -127,6 +127,21 @@ export function formatLocalDate(iso: string): string {
   return `${d.getMonth() + 1}월 ${d.getDate()}일`;
 }
 
+/** The `/session` reply: how big the channel's session is and whether clearing it is worth it. */
+export function describeSession(
+  record: Pick<SessionCheckInput, "sessionId" | "sessionBackend" | "contextTokens">,
+  backendId: string,
+  askTokens: number,
+): string {
+  if (!hasResumableSession(record, backendId)) return "이어 쓰는 세션이 없어요. 다음 태그부터 새 대화로 시작해요.";
+  if (record.contextTokens === null) return "세션이 있지만 크기를 아직 알 수 없어요. 다음 작업이 끝나면 알 수 있어요.";
+  const size = formatTokens(record.contextTokens);
+  if (askTokens <= 0) return `세션 크기: ${size}`;
+  const percent = Math.round((record.contextTokens / askTokens) * 100);
+  const verdict = record.contextTokens >= askTokens ? "🔴 비우는 걸 권해요 (`/clear`)" : percent >= 70 ? "🟡 슬슬 쌓였어요" : "🟢 괜찮아요";
+  return `세션 크기: ${size} (기준 ${formatTokens(askTokens)}의 ${percent}%)\n${verdict}`;
+}
+
 /** What the question shows. */
 export type SessionQuestionView =
   | { kind: "size"; contextTokens: number }

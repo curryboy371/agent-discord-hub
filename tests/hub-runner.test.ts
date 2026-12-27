@@ -5,7 +5,7 @@ import type { AgentBackend, RunRequest } from "../backends/types.ts";
 import type { ManagerContext } from "../manager/actions.ts";
 import type { ChannelRecord } from "../registry/store.ts";
 import { PendingAnswers } from "../hub/pending-answers.ts";
-import { ChannelRunner, CLEAR_FAILED_NOTICE, type RunnerDeps, SUMMARY_ACTIVITY } from "../hub/runner.ts";
+import { ChannelRunner, CLEAR_FAILED_NOTICE, type RunnerDeps, SUMMARY_ACTIVITY, SUMMARY_CLEARED_NOTICE } from "../hub/runner.ts";
 import { appendRecentPrompt, SUMMARY_PROMPT } from "../hub/session-hygiene.ts";
 
 function record(overrides: Partial<ChannelRecord> = {}): ChannelRecord {
@@ -660,7 +660,7 @@ Deno.test("fresh summarize: the summary is posted and stored, the prompt is wrap
   assertEquals(t.calls.map((c) => c.sessionId), ["s-old", undefined]);
   assertEquals(t.calls[1].prompt, "[이전 대화 요약]\nthe summary\n\n[요청]\nnext step");
   assertEquals([deniedPermission, answers], [false, {}]);
-  assertEquals(t.notes, ["📝 **이전 대화 요약**\nthe summary"]);
+  assertEquals(t.notes, [SUMMARY_CLEARED_NOTICE]);
   assertEquals(seenBeforeSession, [null, "the summary"]);
   const r = t.records.get("c1")!;
   assertEquals([r.sessionId, r.carrySummary, r.recentPrompts, r.contextTokens], ["s-new", null, ["next step"], null]);
@@ -773,8 +773,7 @@ Deno.test("a summary-only job summarizes, stores the summary and clears the sess
   await t.runner.idle("c1");
   assertEquals(t.calls.map((c) => [c.sessionId, c.prompt]), [["s-old", SUMMARY_PROMPT]]);
   assertEquals(t.notes, [
-    "📝 **이전 대화 요약**\nthe summary",
-    "세션을 비웠어요. 다음 메시지부터 새 대화로 시작하고, 위 요약을 그 앞에 붙여 보내요.",
+    "🧹 이전 대화를 요약하고 세션을 비웠어요. 다음 메시지부터 새 대화로 시작해요.",
   ]);
   const r = t.records.get("c1")!;
   assertEquals([r.sessionId, r.carrySummary, r.recentPrompts, r.lastJobAt], [null, "the summary", [], NOW.toISOString()]);
@@ -823,7 +822,7 @@ Deno.test("fresh summarize: when storing the summary fails the person is told an
   t.runner.submit({ channelId: "c1", prompt: "next step", origin: "user", fresh: "summarize" });
   await t.runner.idle("c1");
   assertEquals(t.calls.map((c) => [c.sessionId, c.prompt]), [["s-old", SUMMARY_PROMPT], ["s-old", "next step"]]);
-  assertEquals(t.notes, ["📝 **이전 대화 요약**\nthe summary", CLEAR_FAILED_NOTICE]);
+  assertEquals(t.notes, [CLEAR_FAILED_NOTICE]);
   assertEquals([t.records.get("c1")?.sessionId, t.records.get("c1")?.carrySummary], ["s-old", null]);
 });
 
@@ -831,6 +830,118 @@ Deno.test("a summary-only job whose clear fails says so and does not claim the s
   const t = setup(record(OLD_SESSION), summaryRun("the summary"), {}, true);
   t.runner.submit({ kind: "summarize-only", channelId: "c1", origin: "user" });
   await t.runner.idle("c1");
-  assertEquals(t.notes, ["📝 **이전 대화 요약**\nthe summary", CLEAR_FAILED_NOTICE]);
+  assertEquals(t.notes, [CLEAR_FAILED_NOTICE]);
   assertEquals(t.records.get("c1")?.sessionId, "s-old");
+});
+
+/** A backend run that waits until `release()` is called. */
+function held() {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  return { release, run: () => gate.then(() => ({})) };
+}
+
+Deno.test("cancelQueued removes only the waiting job and returns it; the running job goes on", async () => {
+  const h = held();
+  const t = setup(record(), h.run);
+  t.runner.submit({ channelId: "c1", prompt: "a", origin: "user" });
+  assertEquals(t.runner.submit({ channelId: "c1", prompt: "b", origin: "user", id: "q-1" }), "queued");
+  const cancelled = t.runner.cancelQueued("c1", "q-1");
+  assertEquals(cancelled?.kind === "summarize-only" ? null : cancelled?.prompt, "b");
+  assertEquals(t.runner.status("c1"), { state: "running", queued: false });
+  // the slot is free again
+  assertEquals(t.runner.submit({ channelId: "c1", prompt: "c", origin: "user" }), "queued");
+  h.release();
+  await t.runner.idle("c1");
+  assertEquals(t.calls.map((c) => c.prompt), ["a", "c"]);
+  assertEquals(t.notes.includes("작업을 중단했어요."), false);
+});
+
+Deno.test("cancelQueued with another job's ID, or with nothing waiting, cancels nothing", async () => {
+  const h = held();
+  const t = setup(record(), h.run);
+  assertEquals(t.runner.cancelQueued("c1"), undefined);
+  t.runner.submit({ channelId: "c1", prompt: "a", origin: "user" });
+  assertEquals(t.runner.cancelQueued("c1"), undefined);
+  t.runner.submit({ channelId: "c1", prompt: "b", origin: "user", id: "q-2" });
+  assertEquals(t.runner.cancelQueued("c1", "q-1"), undefined);
+  assertEquals(t.runner.status("c1").queued, true);
+  // without an ID the waiting job is cancelled, whatever it is
+  assertEquals(t.runner.cancelQueued("c1")?.channelId, "c1");
+  h.release();
+  await t.runner.idle("c1");
+  assertEquals(t.calls.map((c) => c.prompt), ["a"]);
+});
+
+Deno.test("a waiting job that starts, or that stop drops, is reported; one that cancelQueued takes is not", async () => {
+  const left: string[] = [];
+  const onQueueLeave: RunnerDeps["onQueueLeave"] = (job, reason) => void left.push(`${job.kind === "summarize-only" ? "summary" : job.id}:${reason}`);
+  const first = held();
+  const t = setup(record(), first.run, { onQueueLeave });
+  t.runner.submit({ channelId: "c1", prompt: "a", origin: "user" });
+  t.runner.submit({ channelId: "c1", prompt: "b", origin: "user", id: "q-1" });
+  t.runner.cancelQueued("c1", "q-1");
+  t.runner.submit({ channelId: "c1", prompt: "c", origin: "user", id: "q-2" });
+  first.release();
+  await t.runner.idle("c1");
+  assertEquals(left, ["q-2:started"]);
+
+  const second = held();
+  const u = setup(record(), second.run, { onQueueLeave });
+  u.runner.submit({ channelId: "c1", prompt: "a", origin: "user" });
+  u.runner.submit({ channelId: "c1", prompt: "b", origin: "user", id: "q-3" });
+  u.runner.stop("c1");
+  second.release();
+  await u.runner.idle("c1");
+  assertEquals(left, ["q-2:started", "q-3:dropped"]);
+});
+
+Deno.test("a restart reports the waiting job it drops", async () => {
+  const left: string[] = [];
+  const h = held();
+  const t = setup(record(), h.run, { onQueueLeave: (job, reason) => void left.push(`${job.kind === "summarize-only" ? "summary" : job.id}:${reason}`) });
+  t.runner.submit({ channelId: "c1", prompt: "a", origin: "user" });
+  t.runner.submit({ channelId: "c1", prompt: "b", origin: "user", id: "q-1" });
+  const down = t.runner.shutdown(1000);
+  h.release();
+  await down;
+  assertEquals(left, ["q-1:dropped"]);
+});
+
+Deno.test("after a person's job the channel is reminded of the todos that remain", async () => {
+  let remaining = 2;
+  const t = setup(record(), () => Promise.resolve({}), { remainingTodos: () => remaining });
+  t.runner.submit({ channelId: "c1", prompt: "a", origin: "user" });
+  await t.runner.idle("c1");
+  assertEquals(t.notes, ["📌 남은 할 일 2건 (고정 메시지에서 실행하거나 지울 수 있어요)"]);
+  // nothing to remind of
+  remaining = 0;
+  t.runner.submit({ channelId: "c1", prompt: "b", origin: "user" });
+  await t.runner.idle("c1");
+  assertEquals(t.notes.length, 1);
+});
+
+Deno.test("jobs that no person started, and jobs that fail, add no todo reminder", async () => {
+  for (const origin of ["agent", "manager", "schedule"] as const) {
+    const t = setup(record(), () => Promise.resolve({}), { remainingTodos: () => 3 });
+    t.runner.submit({ channelId: "c1", prompt: "a", origin });
+    await t.runner.idle("c1");
+    assertEquals(t.notes, [], origin);
+  }
+  const failing = setup(record(), () => Promise.reject(new Error("boom")), { remainingTodos: () => 3 });
+  failing.runner.submit({ channelId: "c1", prompt: "a", origin: "user" });
+  await failing.runner.idle("c1");
+  assertEquals(failing.notes, ["실행 중 오류가 났어요: boom"]);
+});
+
+Deno.test("a failing todo count does not fail the job", async () => {
+  const t = setup(record(), () => Promise.resolve({ sessionId: "s-1" }), {
+    remainingTodos: () => {
+      throw new Error("database is locked");
+    },
+  });
+  t.runner.submit({ channelId: "c1", prompt: "a", origin: "user" });
+  await t.runner.idle("c1");
+  assertEquals(t.notes, []);
+  assertEquals(t.records.get("c1")!.sessionId, "s-1");
 });

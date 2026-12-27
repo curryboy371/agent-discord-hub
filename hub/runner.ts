@@ -29,7 +29,8 @@ const SENDER_LINES: Record<JobOrigin, string> = {
 };
 
 export type RunJob =
-  | { kind?: "prompt"; channelId: string; prompt: string; origin: JobOrigin; fresh?: FreshStart }
+  /** `id` names the job while it waits, so a cancel can say which waiting job it means. */
+  | { kind?: "prompt"; channelId: string; prompt: string; origin: JobOrigin; fresh?: FreshStart; id?: string }
   /** `/clear mode:summarize`: summarize the session, keep the summary for the next job, clear the session. */
   | { kind: "summarize-only"; channelId: string; origin: JobOrigin };
 
@@ -74,6 +75,13 @@ export interface RunnerDeps {
   pathExists?: (p: string) => boolean;
   /** Called when a channel's job ends, so no prompt waiter outlives it. */
   onJobEnd?: (channelId: string) => void;
+  /**
+   * Called when a waiting job leaves the queue because it starts, or because a stop or a restart drops it.
+   * Not called for a job that cancelQueued hands back to its caller.
+   */
+  onQueueLeave?: (job: RunJob, reason: "started" | "dropped") => void;
+  /** How many todos the channel has; after a person's job the channel is reminded of them. */
+  remainingTodos?: (channelId: string) => number;
   /** The clock (tests pass a fixed one). */
   now?: () => Date;
 }
@@ -86,8 +94,8 @@ const noAnswers: QuestionCallback = () => Promise.resolve({});
 /** Told to the channel when the registry write that clears the session fails; the job goes on in the old one. */
 export const CLEAR_FAILED_NOTICE = "⚠️ 세션을 비우지 못해 기존 대화로 이어서 진행해요.";
 export const SUMMARY_ACTIVITY = "이전 대화를 요약하는 중";
-/** The summary as posted in the channel is cut to this length (the stored summary is not). */
-const MAX_SUMMARY_NOTICE = 1800;
+/** Told to the channel after a summarize-and-clear inside a job; the summary text itself is not posted. */
+export const SUMMARY_CLEARED_NOTICE = "🧹 이전 대화를 요약하고 세션을 비웠어요.";
 
 type SummaryOutcome = { kind: "done"; summary: string } | { kind: "failed"; reason: string } | { kind: "stopped" };
 
@@ -119,6 +127,11 @@ function errorMessage(err: unknown): string {
 
 const MAX_ERROR_NOTICE = 1800;
 
+/** The line a channel gets after a person's job while todos remain. */
+export function todoReminder(count: number): string {
+  return `📌 남은 할 일 ${count}건 (고정 메시지에서 실행하거나 지울 수 있어요)`;
+}
+
 function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
@@ -147,8 +160,35 @@ export class ChannelRunner {
     return "started";
   }
 
-  stop(channelId: string): boolean {
+  /**
+   * Takes the waiting job out of the queue and returns it; the running job goes on. With `id`, only the
+   * waiting job of that ID (a button of an older reply must not cancel a newer job).
+   */
+  cancelQueued(channelId: string, id?: string): RunJob | undefined {
+    const job = this.queue.get(channelId);
+    if (!job) return undefined;
+    if (id !== undefined && (job.kind === "summarize-only" || job.id !== id)) return undefined;
     this.queue.delete(channelId);
+    return job;
+  }
+
+  private dropQueued(channelId: string): void {
+    const job = this.queue.get(channelId);
+    if (!job) return;
+    this.queue.delete(channelId);
+    this.leftQueue(job, "dropped");
+  }
+
+  private leftQueue(job: RunJob, reason: "started" | "dropped"): void {
+    try {
+      this.deps.onQueueLeave?.(job, reason);
+    } catch (err) {
+      console.warn(`[runner] ${job.channelId} queue-leave callback failed:`, errorMessage(err));
+    }
+  }
+
+  stop(channelId: string): boolean {
+    this.dropQueued(channelId);
     const controller = this.running.get(channelId);
     if (!controller) return false;
     this.stopRequested.add(channelId);
@@ -163,7 +203,10 @@ export class ChannelRunner {
   /** Refuse new jobs, stop running ones (each channel gets a restart notice), and wait up to graceMs for them to end. */
   async shutdown(graceMs: number): Promise<void> {
     this.shuttingDown = true;
-    for (const channelId of this.queue.keys()) this.droppedOnShutdown.add(channelId);
+    for (const channelId of [...this.queue.keys()]) {
+      this.droppedOnShutdown.add(channelId);
+      this.dropQueued(channelId);
+    }
     this.stopAll();
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -204,6 +247,7 @@ export class ChannelRunner {
         const next = this.queue.get(job.channelId);
         if (next) {
           this.queue.delete(job.channelId);
+          this.leftQueue(next, "started");
           this.start(next);
         } else {
           this.tasks.delete(job.channelId);
@@ -252,6 +296,16 @@ export class ChannelRunner {
     if (own.signal.aborted) return { kind: "failed", reason: "요약이 시간 안에 끝나지 않았어요" };
     const summary = text.trim();
     return summary ? { kind: "done", summary } : { kind: "failed", reason: "요약 내용이 비어 있어요" };
+  }
+
+  /** Best effort: the job is done, so neither the count nor the post may turn it into an error. */
+  private async remindOfTodos(channelId: string, io: ChannelIO): Promise<void> {
+    try {
+      const count = this.deps.remainingTodos?.(channelId) ?? 0;
+      if (count > 0) await io.notify(todoReminder(count));
+    } catch (err) {
+      console.warn(`[runner] ${channelId} could not remind of the todos:`, errorMessage(err));
+    }
   }
 
   private async run(job: RunJob, controller: AbortController): Promise<void> {
@@ -393,11 +447,13 @@ export class ChannelRunner {
         })
         : undefined;
       if (summary?.kind === "done") {
-        await io.notify(`📝 **이전 대화 요약**\n${truncate(summary.summary, MAX_SUMMARY_NOTICE)}`)
-          .catch((err) => console.warn(`[runner] ${job.channelId} could not post the summary:`, errorMessage(err)));
         if (clearOrWarn(summary.summary)) {
           resumable = undefined;
           carry = summary.summary;
+          if (job.kind !== "summarize-only") {
+            await io.notify(SUMMARY_CLEARED_NOTICE)
+              .catch((err) => console.warn(`[runner] ${job.channelId} could not post the clear notice:`, errorMessage(err)));
+          }
         }
       }
       if (summary?.kind === "stopped") {
@@ -428,7 +484,7 @@ export class ChannelRunner {
         if (clearFailed) return;
         if (!summary) await io.notify("이어 쓸 세션이 없어 요약할 내용이 없어요.");
         else if (summary.kind === "failed") await io.notify(`요약하지 못해 세션을 그대로 두었어요: ${summary.reason}`);
-        else await io.notify("세션을 비웠어요. 다음 메시지부터 새 대화로 시작하고, 위 요약을 그 앞에 붙여 보내요.");
+        else await io.notify("🧹 이전 대화를 요약하고 세션을 비웠어요. 다음 메시지부터 새 대화로 시작해요.");
         return;
       }
       if (summary?.kind === "failed") {
@@ -471,6 +527,7 @@ export class ChannelRunner {
         await io.notify("⚠️ 작업은 끝났지만 답변을 디스코드에 올리지 못했어요. 다시 물어봐 주세요 (대화는 이어져요).")
           .catch((err) => console.warn(`[runner] ${job.channelId} could not report the lost answer:`, errorMessage(err)));
       }
+      if (job.origin === "user") await this.remindOfTodos(job.channelId, io);
     } catch (err) {
       await progress?.clear();
       if (this.stopRequested.has(job.channelId)) {

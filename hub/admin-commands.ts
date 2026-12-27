@@ -6,9 +6,10 @@ import type { BackendRegistry } from "../backends/registry.ts";
 import { planBackendSwitch } from "../backends/switch.ts";
 import type { AgentBackend } from "../backends/types.ts";
 import { type ChannelRecord, type ChannelRegistry, RegistryError } from "../registry/store.ts";
+import { CANCELLED_TEXT, type QueuedReplies } from "./queued-replies.ts";
 import type { ChannelRunner } from "./runner.ts";
 import type { SessionGate } from "./session-gate.ts";
-import { formatTokens, hasResumableSession } from "./session-hygiene.ts";
+import { describeSession, formatTokens, hasResumableSession } from "./session-hygiene.ts";
 
 export interface AdminDeps {
   registry: ChannelRegistry;
@@ -18,6 +19,10 @@ export interface AdminDeps {
   baseProjectDir: string;
   /** `/stop` also cancels a person's request whose session check (judge or question) is still open. */
   sessionGate?: Pick<SessionGate, "cancel">;
+  /** `/stop target:대기만` cancels the waiting job through it, so the job's reply and files are settled too. */
+  queuedReplies?: Pick<QueuedReplies, "cancelWaiting">;
+  /** SESSION_ASK_TOKENS (0 = the size question is off); `/session` compares the session size with it. */
+  askTokens?: number;
 }
 
 /** The `/stop` reply when a request waiting on its session question was cancelled. */
@@ -48,12 +53,17 @@ export function buildAdminCommands(backends: readonly AgentBackend[]) {
       ),
     new SlashCommandBuilder().setName("auto-approve").setDescription("이 채널의 도구 자동 승인 켜기/끄기")
       .addBooleanOption((o) => o.setName("enabled").setDescription("켜기 = true").setRequired(true)),
-    new SlashCommandBuilder().setName("stop").setDescription("이 채널의 실행 중 작업 중단, 대기 작업 취소"),
+    new SlashCommandBuilder().setName("stop").setDescription("이 채널의 실행 중 작업 중단, 대기 작업 취소")
+      .addStringOption((o) =>
+        o.setName("target").setDescription("멈출 대상 (기본 전체)")
+          .addChoices({ name: "전체", value: "all" }, { name: "대기만", value: "queued" })
+      ),
     new SlashCommandBuilder().setName("clear").setDescription("이 채널의 세션 초기화 (다음 태그부터 새 대화)")
       .addStringOption((o) =>
         o.setName("mode").setDescription("비우는 방식 (기본 그냥 비우기)")
           .addChoices({ name: "그냥 비우기", value: "clear" }, { name: "요약하고 비우기", value: "summarize" })
       ),
+    new SlashCommandBuilder().setName("session").setDescription("이 채널의 세션이 얼마나 쌓였는지, 비워야 할지 확인"),
     new SlashCommandBuilder().setName("status").setDescription("이 채널의 설정과 실행 상태"),
   ].map((c) => c.toJSON());
 }
@@ -167,6 +177,12 @@ async function dispatchAdminCommand(i: ChatInputCommandInteraction, deps: AdminD
       return;
     }
     case "stop": {
+      if (i.options.getString("target") === "queued") {
+        // only the waiting job: the running one and a request waiting on its session question stay
+        const cancelled = (await deps.queuedReplies?.cancelWaiting(channelId)) ?? deps.runner.cancelQueued(channelId) !== undefined;
+        await i.reply(cancelled ? CANCELLED_TEXT : { content: "대기 중인 작업이 없어요.", ephemeral: true });
+        return;
+      }
       // A scheduled or agent job can run while a person's request waits on its question: both stop.
       const cancelled = deps.sessionGate?.cancel(channelId) ?? false;
       const stopped = deps.runner.stop(channelId);
@@ -199,7 +215,14 @@ async function dispatchAdminCommand(i: ChatInputCommandInteraction, deps: AdminD
         await i.reply({ content: "봇이 재시작 중이에요. 잠시 후 다시 해 주세요.", ephemeral: true });
         return;
       }
-      await i.reply("이전 대화를 요약한 뒤 세션을 비울게요. 요약은 다음 태그의 요청 앞에 붙여 보내요.");
+      await i.reply("이전 대화를 요약한 뒤 세션을 비울게요.");
+      return;
+    }
+    case "session": {
+      if (!record) return void await notRegistered();
+      const backend = deps.backends.resolve(record);
+      if (!backend) return void await backendDisabled(record);
+      await i.reply(describeSession(record, backend.id, deps.askTokens ?? 0));
       return;
     }
     case "status": {

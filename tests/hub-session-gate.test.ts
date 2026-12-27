@@ -90,10 +90,10 @@ Deno.test("no check for schedules", async () => {
   assertEquals([t.judged.length, t.asked.length, t.notes.length], [0, 0, 0]);
 });
 
-Deno.test("bot jobs decide by themselves: a large session is summarized, with a notice and no question", async () => {
+Deno.test("bot jobs decide by themselves: a large session is cleared without a summary, with a notice and no question", async () => {
   for (const origin of ["agent", "manager"] as const) {
     const t = setup(record(BIG));
-    assertEquals(await t.gate.check("c1", "hi", origin), { fresh: "summarize" });
+    assertEquals(await t.gate.check("c1", "hi", origin), { fresh: "clear" });
     assertEquals([t.judged.length, t.asked.length, t.writes.length], [0, 0, 0]);
     assertEquals(t.notes, [autoNotice({ kind: "size", contextTokens: 200_000 })]);
   }
@@ -115,7 +115,7 @@ Deno.test("bot jobs: a failing judge keeps the session; a failing notice still a
   assertEquals(await failing.gate.check("c1", "plan the party", "agent"), {});
   assertEquals(failing.notes.length, 0);
   const silent = setup(record(BIG), { notifyFails: true });
-  assertEquals(await silent.gate.check("c1", "hi", "agent"), { fresh: "summarize" });
+  assertEquals(await silent.gate.check("c1", "hi", "agent"), { fresh: "clear" });
 });
 
 Deno.test("a bot job neither waits for nor blocks a person's open question", async () => {

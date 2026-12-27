@@ -4,11 +4,13 @@ import { type BackendSwitchPlan, planBackendSwitch } from "../backends/switch.ts
 import type { ChannelRunner } from "../hub/runner.ts";
 import type { SessionGate } from "../hub/session-gate.ts";
 import { describeDays, parseDays, parseTime, type ScheduleRecord } from "../hub/schedule.ts";
+import { MAX_TODO_TEXT, MAX_TODOS, type TodoService } from "../hub/todos.ts";
 import {
   type ChannelPatch,
   type ChannelRecord,
   type ChannelRegistry,
   RegistryError,
+  type TodoRecord,
 } from "../registry/store.ts";
 
 export interface ManagerContext {
@@ -31,6 +33,8 @@ export interface ManagerContext {
    * decide about the target's session (absent = nothing to cancel, no check).
    */
   sessionGate?: Pick<SessionGate, "cancel" | "check">;
+  /** The todos of every channel (absent = the todo tools answer that todos are not available). */
+  todos?: Pick<TodoService, "list" | "find" | "add" | "drop" | "run">;
   announce: (channelId: string, text: string) => Promise<void>;
   managerChannelId: string;
   guildId: string;
@@ -271,4 +275,111 @@ export function listSchedules(ctx: ManagerContext): ActionResult {
 
 export function removeSchedule(ctx: ManagerContext, input: { id: number }): ActionResult {
   return ctx.registry.removeSchedule(input.id) ? ok(`Removed schedule #${input.id}.`) : fail(`No schedule #${input.id}.`);
+}
+
+const NO_TODOS = fail("Todos are not available in this bot.");
+
+function folderName(record: ChannelRecord): string {
+  return record.projectPath.split("/").filter(Boolean).pop() ?? record.projectPath;
+}
+
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+}
+
+export function listTodos(ctx: ManagerContext, input: { channel?: string }): ActionResult {
+  if (!ctx.todos) return NO_TODOS;
+  let channelId: string | undefined;
+  if (input.channel) {
+    const resolved = resolveChannel(ctx, input.channel);
+    if ("error" in resolved) return resolved.error;
+    channelId = resolved.record.channelId;
+  }
+  const todos = ctx.todos.list(channelId);
+  if (todos.length === 0) return ok(channelId ? `Channel ${channelId} has no todos.` : "No todos.");
+  const folders = new Map(ctx.registry.list().map((r) => [r.channelId, folderName(r)]));
+  return ok(
+    "channel_id | folder | number | text\n" +
+      todos.map((t) => [t.channelId, folders.get(t.channelId) ?? "(unregistered)", t.number, oneLine(t.text, 200)].join(" | ")).join("\n"),
+  );
+}
+
+export async function addTodo(ctx: ManagerContext, input: { channel: string; text: string }): Promise<ActionResult> {
+  if (!ctx.todos) return NO_TODOS;
+  const resolved = resolveChannel(ctx, input.channel);
+  if ("error" in resolved) return resolved.error;
+  const target = resolved.record;
+  const added = await ctx.todos.add(target.channelId, input.text);
+  if (added.ok) {
+    return ok(`Added todo #${added.todo.number} to ${target.channelId} (${folderName(target)}): ${oneLine(added.todo.text, 200)}`);
+  }
+  switch (added.reason) {
+    case "empty":
+      return fail("The todo text is empty.");
+    case "too-long":
+      return fail(`The todo is too long (limit ${MAX_TODO_TEXT} characters).`);
+    case "full":
+      return fail(`Channel ${target.channelId} already has ${MAX_TODOS} todos (the limit). Run or drop one first.`);
+    case "not-registered":
+      return fail(`Channel ${target.channelId} is not registered.`);
+    default: {
+      const unreachable: never = added.reason;
+      return unreachable;
+    }
+  }
+}
+
+/** The channel's todo with that number, or why there is none. */
+function resolveTodo(
+  ctx: ManagerContext,
+  input: { channel: string; number: number },
+): { target: ChannelRecord; todo: TodoRecord } | { error: ActionResult } {
+  const resolved = resolveChannel(ctx, input.channel);
+  if ("error" in resolved) return { error: resolved.error };
+  const target = resolved.record;
+  const todo = ctx.todos?.find(target.channelId, input.number);
+  if (!todo) return { error: fail(`Channel ${target.channelId} has no todo #${input.number}. Call list_todos to see its todos.`) };
+  return { target, todo };
+}
+
+export async function runTodo(ctx: ManagerContext, input: { channel: string; number: number }): Promise<ActionResult> {
+  if (!ctx.todos) return NO_TODOS;
+  const resolved = resolveTodo(ctx, input);
+  if ("error" in resolved) return resolved.error;
+  const { target, todo } = resolved;
+  if (target.channelId === ctx.managerChannelId) return fail("The manager cannot run a todo of the manager channel itself.");
+  const which = `todo #${todo.number} of ${target.channelId}`;
+  const result = await ctx.todos.run(todo.id, "manager");
+  switch (result.kind) {
+    case "started":
+      return ok(`Todo #${todo.number} of ${target.channelId} is running there; it left the todo list. Results are posted in that channel.`);
+    case "queued":
+      return ok(`Todo #${todo.number} of ${target.channelId} will run after the current job; it left the todo list.`);
+    case "not-found":
+      return fail(`Channel ${target.channelId} has no todo #${todo.number} any more.`);
+    case "queue-full":
+      return fail(`Channel ${target.channelId} is busy and its queue is full; ${which} was not run and stays on the list.`);
+    case "shutting-down":
+      return fail(`The bot is restarting; ${which} was not run and stays on the list.`);
+    case "unreachable":
+      return fail(`Could not post to channel ${target.channelId}; ${which} was not run and stays on the list.`);
+    case "session-busy":
+    case "cancelled":
+      return fail(`The channel's session check did not finish; ${which} was not run and stays on the list.`);
+    default: {
+      const unreachable: never = result;
+      return unreachable;
+    }
+  }
+}
+
+export async function dropTodo(ctx: ManagerContext, input: { channel: string; number: number }): Promise<ActionResult> {
+  if (!ctx.todos) return NO_TODOS;
+  const resolved = resolveTodo(ctx, input);
+  if ("error" in resolved) return resolved.error;
+  const dropped = await ctx.todos.drop(resolved.todo.id);
+  return dropped
+    ? ok(`Dropped todo #${dropped.number} of ${dropped.channelId}: ${oneLine(dropped.text, 200)}`)
+    : fail(`Channel ${resolved.target.channelId} has no todo #${input.number} any more.`);
 }

@@ -27,6 +27,7 @@ English: [setup-discord.md](setup-discord.md)
 | Attach Files | 긴 출력을 파일로 첨부 |
 | Read Message History | 작업을 시킨 메시지에 답장 |
 | Use Application Commands | 슬래시 명령 |
+| Pin Messages (예전 서버는 Manage Messages) | 채널의 할 일 보드 고정. 선택 사항: 없으면 보드는 올라오지만 고정되지 않음 |
 
 생성된 URL을 열고 서버를 선택한 뒤 승인합니다.
 

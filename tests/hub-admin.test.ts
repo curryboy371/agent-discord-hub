@@ -32,7 +32,7 @@ Deno.test("resolveRegisterPath accepts absolute or base-relative paths", () => {
 
 Deno.test("admin command set is exactly the planned one", () => {
   assertEquals(buildAdminCommands([createClaudeBackend()]).map((c) => c.name).sort(), [
-    "auto-approve", "backend", "clear", "effort", "model", "register", "status", "stop", "unregister",
+    "auto-approve", "backend", "clear", "effort", "model", "register", "session", "status", "stop", "unregister",
   ]);
 });
 
@@ -58,7 +58,7 @@ type Reply = string | { content: string; ephemeral?: boolean };
 async function command(
   name: string,
   options: Record<string, string>,
-  state: { running?: boolean; session?: string | null; sessionBackend?: string; stopped?: boolean; cancelled?: boolean } = {},
+  state: { running?: boolean; session?: string | null; sessionBackend?: string; stopped?: boolean; cancelled?: boolean; waiting?: boolean } = {},
 ) {
   const root = Deno.makeTempDirSync({ prefix: "admin-test-" });
   Deno.mkdirSync(`${root}/app-a`);
@@ -74,9 +74,11 @@ async function command(
   const runner = {
     status: () => ({ state: state.running ? "running" : "idle", queued: false }),
     submit: (job: RunJob) => (submitted.push(job), "started"),
-    stop: () => state.stopped ?? false,
+    stop: () => (stops.push("c1"), state.stopped ?? false),
   } as unknown as ChannelRunner;
+  const stops: string[] = [];
   const cancels: string[] = [];
+  const waitingCancels: string[] = [];
   const deps: AdminDeps = {
     registry,
     runner,
@@ -84,6 +86,7 @@ async function command(
     allowedUserIds: new Set(["u1"]),
     baseProjectDir: root,
     sessionGate: { cancel: (id) => (cancels.push(id), state.cancelled ?? false) },
+    queuedReplies: { cancelWaiting: (id) => (waitingCancels.push(id), Promise.resolve(state.waiting ?? false)) },
   };
   const replies: Reply[] = [];
   const i = {
@@ -99,7 +102,7 @@ async function command(
   await handleAdminCommand(i, deps);
   const record = registry.get("c1")!;
   registry.close();
-  return { replies, submitted, record, cancels };
+  return { replies, submitted, record, cancels, stops, waitingCancels };
 }
 
 Deno.test("/stop stops the running job and cancels a request whose session check is open; the reply says which", async () => {
@@ -132,7 +135,7 @@ Deno.test("/clear without a mode (or 그냥 비우기) clears the session as tod
 Deno.test("/clear mode:요약하고 비우기 submits a summary-only job and changes nothing itself", async () => {
   const t = await command("clear", { mode: "summarize" });
   assertEquals(t.submitted, [{ kind: "summarize-only", channelId: "c1", origin: "user" }]);
-  assertEquals(t.replies, ["이전 대화를 요약한 뒤 세션을 비울게요. 요약은 다음 태그의 요청 앞에 붙여 보내요."]);
+  assertEquals(t.replies, ["이전 대화를 요약한 뒤 세션을 비울게요."]);
   assertEquals([t.record.sessionId, t.record.carrySummary], ["s-1", "old summary"]);
 });
 
@@ -177,4 +180,31 @@ Deno.test("/status shows the session size, or that it is unknown", async () => {
   });
   registry.close();
   assertEquals((replies[0] as string).split("\n").includes("세션 크기: 알 수 없음"), true);
+});
+
+Deno.test("/stop offers the whole channel (default) or only the waiting job", () => {
+  const stop = buildAdminCommands([createClaudeBackend()]).find((c) => c.name === "stop");
+  const target = stop?.options?.[0] as unknown as { name: string; required?: boolean; choices: { name: string; value: string }[] };
+  assertEquals([target.name, target.required ?? false], ["target", false]);
+  assertEquals(target.choices.map((c) => [c.name, c.value]), [["전체", "all"], ["대기만", "queued"]]);
+});
+
+Deno.test("/stop target:대기만 cancels only the waiting job: the running job and an open session check stay", async () => {
+  const t = await command("stop", { target: "queued" }, { running: true, waiting: true, stopped: true, cancelled: true });
+  assertEquals(t.replies, ["대기 작업을 취소했어요."]);
+  assertEquals([t.waitingCancels, t.stops, t.cancels], [["c1"], [], []]);
+});
+
+Deno.test("/stop target:대기만 with nothing waiting says so", async () => {
+  const t = await command("stop", { target: "queued" }, { running: true });
+  assertEquals(t.replies, [{ content: "대기 중인 작업이 없어요.", ephemeral: true }]);
+  assertEquals(t.stops, []);
+});
+
+Deno.test("/stop without a target, or with 전체, stops everything as before", async () => {
+  const cases: Record<string, string>[] = [{}, { target: "all" }];
+  for (const options of cases) {
+    const t = await command("stop", options, { stopped: true });
+    assertEquals([t.replies, t.stops, t.waitingCancels], [["작업을 중단하는 중이에요."], ["c1"], []]);
+  }
 });

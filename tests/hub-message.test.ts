@@ -294,3 +294,68 @@ Deno.test("the files a message saved are removed when its job is not submitted o
     assertEquals((await uploadsOf(projectPath)).length, kept, name);
   }
 });
+
+Deno.test("a queued message gets cancel buttons that name its job, and its reply is tracked with its files", async () => {
+  const projectPath = await Deno.makeTempDir({ prefix: "uploads-" });
+  const submitted: RunJob[] = [];
+  const tracked: { id: string; savedFiles: string[]; settle: (text?: string) => Promise<void> }[] = [];
+  const edits: unknown[] = [];
+  const sent: { content: string; components?: { toJSON(): unknown }[] }[] = [];
+  const handle = createMessageHandler({
+    config: { allowedUserIds: new Set(["u1"]), agentBotIds: new Set() },
+    registry: { get: () => ({ channelId: "c1", projectPath }) as ChannelRecord },
+    runner: {
+      status: () => ({ state: "running", queued: false }),
+      submit: (job): SubmitResult => (submitted.push(job), "queued"),
+    },
+    pendingAnswers: new PendingAnswers(),
+    botUserId: () => BOT,
+    queuedReplies: { track: (id, reply) => void tracked.push({ id, ...reply }) },
+    newJobId: () => "q-7",
+  });
+  const message = {
+    author: { id: "u1" },
+    content: `<@${BOT}> wrong one`,
+    channelId: "c1",
+    channel: { isThread: () => false, parentId: null },
+    attachments: new Map([["0", { name: "notes.txt", size: 5, url: "data:text/plain,hello" }]]),
+    reply: (p: { content: string; components?: { toJSON(): unknown }[] }) => {
+      sent.push(p);
+      return Promise.resolve({ edit: (e: unknown) => (edits.push(e), Promise.resolve()) });
+    },
+    react: () => Promise.resolve(),
+  } as unknown as Message;
+  await handle(message);
+
+  assertEquals(submitted.map((j) => (j.kind === "summarize-only" ? null : j.id)), ["q-7"]);
+  assertEquals(sent.length, 1);
+  assertEquals(sent[0].content, "지금 작업이 끝나면 이어서 할게요.");
+  const buttons = (sent[0].components![0].toJSON() as { components: { custom_id: string; label: string }[] }).components;
+  assertEquals(buttons.map((b) => [b.custom_id, b.label]), [["queue:cancel:q-7", "대기 취소"], ["queue:todo:q-7", "할 일로 옮기기"]]);
+  assertEquals(tracked.map((t) => t.id), ["q-7"]);
+  assertEquals(tracked[0].savedFiles.length, 1);
+  assert(tracked[0].savedFiles[0].startsWith(`${projectPath}/.agent-uploads/`));
+
+  // settling removes the buttons; with a text it also replaces the reply's content
+  await tracked[0].settle();
+  await tracked[0].settle("대기 작업이 취소됐어요.");
+  assertEquals(edits, [{ components: [] }, { content: "대기 작업이 취소됐어요.", components: [] }]);
+});
+
+Deno.test("a message that starts right away tracks no reply", async () => {
+  const submitted: RunJob[] = [];
+  let trackedCount = 0;
+  const handle = createMessageHandler({
+    config: { allowedUserIds: new Set(["u1"]), agentBotIds: new Set() },
+    registry: { get: () => ({ channelId: "c1", projectPath: "/srv/projects/app-a" }) as ChannelRecord },
+    runner: { status: () => ({ state: "idle", queued: false }), submit: (job): SubmitResult => (submitted.push(job), "started") },
+    pendingAnswers: new PendingAnswers(),
+    botUserId: () => BOT,
+    queuedReplies: { track: () => void trackedCount++ },
+    newJobId: () => "q-1",
+  });
+  const m = fakeMessage(`<@${BOT}> go`);
+  await handle(m.message);
+  assertEquals([trackedCount, m.reactions], [0, ["👀"]]);
+  assertEquals(submitted, [{ channelId: "c1", prompt: "go", origin: "user", id: "q-1" }]);
+});

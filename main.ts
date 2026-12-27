@@ -21,12 +21,16 @@ import { ConfigError, type HubConfig, loadHubConfig } from "./hub/config.ts";
 import { createRecoveringFetch } from "./discord/discord-fetch.ts";
 import { startDiscordHealthCheck } from "./discord/discord-health.ts";
 import { createQuestionPrompter, createPermissionPrompter } from "./hub/interactive.ts";
-import { createMessageHandler } from "./hub/message-handler.ts";
+import { createMessageHandler, discardSaved } from "./hub/message-handler.ts";
 import { PendingAnswers } from "./hub/pending-answers.ts";
+import { handleQueueButton, QueuedReplies } from "./hub/queued-replies.ts";
 import { ChannelRunner } from "./hub/runner.ts";
 import { describeDays, parseHolidays, type ScheduleRecord, startScheduler } from "./hub/schedule.ts";
 import { SessionGate } from "./hub/session-gate.ts";
 import { askSessionQuestion } from "./hub/session-question.ts";
+import { openTodoBoard } from "./hub/todo-board.ts";
+import { buildTodoCommand, handleTodoCommand, handleTodoMenu } from "./hub/todo-commands.ts";
+import { TodoService } from "./hub/todos.ts";
 import { botJudge } from "./hub/topic-judge.ts";
 import { ChannelRegistry } from "./registry/store.ts";
 import { loadEnvFile } from "./hub/env-file.ts";
@@ -112,12 +116,18 @@ const runner: ChannelRunner = new ChannelRunner({
         },
         // declared below; only read when a job runs, after the bot has started
         sessionGate,
+        todos,
         managerChannelId: record.channelId,
         guildId: record.guildId,
       }
       : undefined,
   timeoutMs: config.queryTimeoutMs,
   onJobEnd: (channelId) => pendingAnswers.clear(channelId),
+  // declared below, like sessionGate: a waiting job only leaves the queue once jobs run
+  onQueueLeave: (job, reason) => {
+    if (job.kind !== "summarize-only" && job.id) void queuedReplies.left(job.id, reason);
+  },
+  remainingTodos: (channelId) => registry.countTodos(channelId),
 });
 
 const SCHEDULE_PROMPT_LIMIT = 1800;
@@ -189,6 +199,20 @@ const sessionGate: SessionGate = new SessionGate({
   },
 });
 
+const todos = new TodoService({
+  registry,
+  runner,
+  sessionGate,
+  openBoard: async (channelId) => {
+    const channel = await fetchTextChannel(channelId);
+    return channel ? openTodoBoard(channel) : null;
+  },
+  announce: async (channelId, text) => {
+    await (await reachableChannel(channelId)).send({ content: text, allowedMentions: { parse: [] } });
+  },
+});
+const queuedReplies = new QueuedReplies({ runner, todos, discard: discardSaved });
+
 const onMessage = createMessageHandler({
   config,
   registry,
@@ -196,6 +220,7 @@ const onMessage = createMessageHandler({
   pendingAnswers,
   botUserId: () => client.user?.id,
   sessionGate,
+  queuedReplies,
 });
 const adminDeps = {
   registry,
@@ -204,8 +229,11 @@ const adminDeps = {
   allowedUserIds: config.allowedUserIds,
   baseProjectDir: config.baseProjectDir,
   sessionGate,
+  queuedReplies,
+  askTokens: config.sessionHygiene.askTokens,
 };
-const adminCommands = buildAdminCommands(backends.list());
+const todoCommandDeps = { registry, todos, allowedUserIds: config.allowedUserIds };
+const adminCommands = [...buildAdminCommands(backends.list()), buildTodoCommand()];
 
 client.on(Events.MessageCreate, (message) => {
   onMessage(message).catch((err) => console.error("[message] handler failed:", err));
@@ -213,10 +241,17 @@ client.on(Events.MessageCreate, (message) => {
 
 client.on(Events.InteractionCreate, (interaction) => {
   if (interaction.isChatInputCommand()) {
-    handleAdminCommand(interaction, adminDeps).catch((err) => console.error("[command] failed:", err));
+    const handled = interaction.commandName === "todo"
+      ? handleTodoCommand(interaction, todoCommandDeps)
+      : handleAdminCommand(interaction, adminDeps);
+    handled.catch((err) => console.error("[command] failed:", err));
   } else if (interaction.isButton()) {
-    // Permission/question buttons are handled by their own collectors; only expand buttons land here.
-    handleExpandButton(interaction, config.allowedUserIds).catch((err) => console.error("[button] failed:", err));
+    // Permission/question buttons are handled by their own collectors; queue and expand buttons land here.
+    handleQueueButton(interaction, { allowedUserIds: config.allowedUserIds, replies: queuedReplies })
+      .then((handled) => handled || handleExpandButton(interaction, config.allowedUserIds))
+      .catch((err) => console.error("[button] failed:", err));
+  } else if (interaction.isStringSelectMenu()) {
+    handleTodoMenu(interaction, todoCommandDeps).catch((err) => console.error("[menu] failed:", err));
   }
 });
 

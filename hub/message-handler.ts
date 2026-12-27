@@ -6,6 +6,7 @@ import { evaluateMessage } from "../discord/mention-gate.ts";
 import type { ChannelRegistry } from "../registry/store.ts";
 import type { HubConfig } from "./config.ts";
 import type { PendingAnswers } from "./pending-answers.ts";
+import { type QueuedReplies, queueButtons } from "./queued-replies.ts";
 import type { ChannelRunner } from "./runner.ts";
 import { busyReply, type GateResult, type SessionGate } from "./session-gate.ts";
 import { attachmentBlock, SESSION_CHOICE_LABELS } from "./session-hygiene.ts";
@@ -17,6 +18,12 @@ const BLOCKED_EXTENSIONS = new Set([
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 const NO_PINGS: MessageMentionOptions = { parse: [], repliedUser: false };
+const QUEUED_REPLY = "지금 작업이 끝나면 이어서 할게요.";
+
+function randomJobId(): string {
+  return crypto.randomUUID().slice(0, 8);
+}
+
 const QUEUE_FULL_REPLY = "실행 중인 작업과 대기 작업이 이미 있어요. 끝난 뒤 다시 보내거나 `/stop`으로 멈춰 주세요.";
 
 /** Attachment names go inside backtick spans in notes; neutralize backticks. */
@@ -90,7 +97,7 @@ async function saveAttachments(
 }
 
 /** Removes the files a message saved when its job will not run (best effort: a failure is only logged). */
-async function discardSaved(saved: readonly string[]): Promise<void> {
+export async function discardSaved(saved: readonly string[]): Promise<void> {
   for (const file of saved) {
     try {
       await Deno.remove(file);
@@ -108,6 +115,10 @@ export interface MessageHandlerDeps {
   botUserId: () => string | undefined;
   /** Checks a large or stale session before a job (asks a person, decides for a bot); absent = never checks. */
   sessionGate?: Pick<SessionGate, "pendingKind" | "check">;
+  /** Keeps the replies to queued messages, whose buttons cancel the waiting job; absent = a plain reply. */
+  queuedReplies?: Pick<QueuedReplies, "track">;
+  /** The ID a job is known by while it waits (tests pass a fixed one). */
+  newJobId?: () => string;
 }
 
 export function createMessageHandler(deps: MessageHandlerDeps): (message: Message) => Promise<void> {
@@ -212,16 +223,36 @@ export function createMessageHandler(deps: MessageHandlerDeps): (message: Messag
       await discardSaved(saved);
       return;
     }
-    const result = deps.runner.submit({ channelId, prompt, origin: gate.sender, ...(checked.fresh && { fresh: checked.fresh }) });
+    const jobId = deps.queuedReplies ? (deps.newJobId ?? randomJobId)() : undefined;
+    const result = deps.runner.submit({
+      channelId,
+      prompt,
+      origin: gate.sender,
+      ...(checked.fresh && { fresh: checked.fresh }),
+      ...(jobId && { id: jobId }),
+    });
     // The question's embed already shows the choice; say that a refused job did not apply it.
     const notApplied = checked.fresh ? ` 고른 \`${SESSION_CHOICE_LABELS[checked.fresh]}\`는 적용되지 않았어요.` : "";
     switch (result) {
       case "started":
         await message.react("👀").catch(() => {});
         return;
-      case "queued":
-        await message.reply({ content: "지금 작업이 끝나면 이어서 할게요.", allowedMentions: NO_PINGS });
+      case "queued": {
+        if (!deps.queuedReplies || !jobId) {
+          await message.reply({ content: QUEUED_REPLY, allowedMentions: NO_PINGS });
+          return;
+        }
+        // Tracked before the reply is posted: the job may leave the queue while Discord still answers.
+        const replied = message.reply({ content: QUEUED_REPLY, components: queueButtons(jobId), allowedMentions: NO_PINGS });
+        deps.queuedReplies.track(jobId, {
+          settle: async (text) => {
+            await (await replied).edit({ ...(text && { content: text }), components: [] });
+          },
+          savedFiles: saved,
+        });
+        await replied;
         return;
+      }
       case "queue-full":
         await discardSaved(saved);
         await message.reply({ content: `${QUEUE_FULL_REPLY}${notApplied}`, allowedMentions: NO_PINGS });

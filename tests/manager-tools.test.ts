@@ -26,6 +26,10 @@ Deno.test("the Claude in-process server still offers the same manager tools", as
       "list_schedules",
       "remove_schedule",
       "unregister_channel",
+      "list_todos",
+      "add_todo",
+      "run_todo",
+      "drop_todo",
     ]);
   } finally {
     await client.close();

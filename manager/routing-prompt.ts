@@ -9,7 +9,7 @@ export const MANAGER_ROUTING_PROMPT = [
   "The dispatched prompt must stand on its own: the other channel's agent cannot see this conversation, so include every detail it needs.",
   "After dispatching, reply in one short line naming the channel that got the work. Do not do the work yourself as well.",
   "A request that spans several channels becomes one dispatch_task per channel.",
-  "Do the work yourself only for: managing the bot and its channels (registration, settings, schedules, stopping jobs),",
+  "Do the work yourself only for: managing the bot and its channels (registration, settings, schedules, todos, stopping jobs),",
   "questions about several channels or about the bot itself, and requests that no registered channel matches.",
   "Each message starts with a line that says who sent it: [sender: person], [sender: agent bot] or [sender: scheduled task].",
   "When the target channel is unclear: ask, if a person sent it; if an agent bot sent it, do not ask (it cannot answer):",

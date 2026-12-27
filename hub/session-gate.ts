@@ -29,7 +29,7 @@ export const ASK_FAILED_NOTICE = "⚠️ 세션 정리 질문을 올리지 못�
 /** What a bot job decided about the session by itself, told to the channel. */
 export function autoNotice(view: { kind: "size"; contextTokens: number } | { kind: "topic" }): string {
   return view.kind === "size"
-    ? `🧹 세션이 커서(약 ${Math.max(1, Math.round(view.contextTokens / 10_000))}만 토큰) 요약한 뒤 새 대화로 진행해요. (봇 요청)`
+    ? `🧹 세션이 커서(약 ${Math.max(1, Math.round(view.contextTokens / 10_000))}만 토큰) 비우고 새 대화로 진행해요. (봇 요청)`
     : "🧹 이전 대화와 주제가 달라 새 대화로 진행해요. (봇 요청)";
 }
 
@@ -190,7 +190,7 @@ export class SessionGate {
 
   /**
    * A bot's job (origin agent or manager): the same rules as the person's question, decided without
-   * asking: a large session is summarized, a different subject is cleared. It takes no pending slot and
+   * asking: a large session or a different subject is cleared (no summary). It takes no pending slot and
    * decides nothing while a person's check is open. Never rejects; every failure keeps the session.
    */
   private async autoCheck(channelId: string, prompt: string): Promise<GateResult> {
@@ -206,7 +206,7 @@ export class SessionGate {
       let result: GateResult;
       let notice: string;
       if (kind === "size") {
-        result = { fresh: "summarize" };
+        result = { fresh: "clear" };
         notice = autoNotice({ kind, contextTokens: record.contextTokens ?? 0 });
       } else {
         const message = personText(prompt);

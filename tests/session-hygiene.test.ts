@@ -1,6 +1,7 @@
 // tests/session-hygiene.test.ts
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
+  describeSession,
   ANSWER_WAIT_MS,
   appendRecentPrompt,
   attachmentBlock,
@@ -171,4 +172,15 @@ Deno.test("personText cuts the bot's attachment block off the person's text", ()
   // the person's own "[첨부 파일]" that is not the bot's list stays
   assertEquals(personText("notes\n\n[첨부 파일]\nsee above"), "notes\n\n[첨부 파일]\nsee above");
   assertEquals(personText(`a\n\n[첨부 파일]\nmine${attachmentBlock(["/p/a.png"])}`), "a\n\n[첨부 파일]\nmine");
+});
+
+Deno.test("describeSession reports size against the ask threshold", () => {
+  const rec = (contextTokens: number | null, sessionId: string | null = "s1") => ({ sessionId, sessionBackend: "claude", contextTokens });
+  assertEquals(describeSession(rec(null, null), "claude", 100_000).includes("세션이 없어요"), true);
+  assertEquals(describeSession(rec(null), "claude", 100_000).includes("알 수 없어요"), true);
+  assertEquals(describeSession(rec(50_000), "claude", 100_000).includes("🟢"), true);
+  assertEquals(describeSession(rec(75_000), "claude", 100_000).includes("🟡"), true);
+  assertEquals(describeSession(rec(120_000), "claude", 100_000).includes("🔴"), true);
+  assertEquals(describeSession(rec(120_000), "codex", 100_000).includes("세션이 없어요"), true);
+  assertEquals(describeSession(rec(50_000), "claude", 0), "세션 크기: 약 5만 토큰");
 });

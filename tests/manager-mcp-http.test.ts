@@ -68,7 +68,7 @@ Deno.test("a real MCP client lists and calls the manager tools with a granted to
     const client = await connect(grant.url, grant.token);
     try {
       const { tools } = await client.listTools();
-      assertEquals(tools.length, 9);
+      assertEquals(tools.length, 13);
       assert(tools.some((t: { name: string }) => t.name === "dispatch_task"));
       const result = await client.callTool({ name: "list_channels", arguments: {} });
       assert(textOf(result).includes("c1 | project"));

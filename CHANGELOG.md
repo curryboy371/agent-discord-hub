@@ -2,6 +2,16 @@
 
 Korean: [CHANGELOG.KR.md](CHANGELOG.KR.md)
 
+## 0.2.0 (2026-12-27)
+
+- Cancel only the waiting task: the reply to a queued message has the buttons `대기 취소` and
+  `할 일로 옮기기`, and `/stop` takes `target:대기만`. The running task goes on.
+- Todos: park work per project with `/todo add`, see it on a pinned board or with `/todo list`, and
+  run or drop each todo from a menu. A manager channel sees and handles the todos of every channel,
+  also in plain words through four new tools (`list_todos`, `add_todo`, `run_todo`, `drop_todo`).
+- After a task a person started, the channel is reminded of the todos that remain.
+- The registry gains a `todos` table and one column; an existing database is upgraded when it opens.
+
 ## 0.1.0 (2026-12-26)
 
 First release.

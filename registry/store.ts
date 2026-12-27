@@ -101,6 +101,14 @@ CREATE TABLE IF NOT EXISTS schedules (
   last_fired_on TEXT,
   created_at    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS todos (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id TEXT NOT NULL,
+  number     INTEGER NOT NULL,
+  text       TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (channel_id, number)
+);
 CREATE TABLE IF NOT EXISTS running_jobs (
   channel_id        TEXT PRIMARY KEY,
   status_message_id TEXT,
@@ -230,6 +238,43 @@ function addSessionHygieneColumns(db: DatabaseSync): void {
   }
 }
 
+/** The pinned todo board of a channel; databases created before todos lack the column. */
+function addTodoBoardColumn(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info(channels)").all() as unknown as { name: string }[];
+  if (!columns.some((c) => c.name === "todo_board_message_id")) {
+    db.exec("ALTER TABLE channels ADD COLUMN todo_board_message_id TEXT");
+  }
+}
+
+/** Work parked for a channel, to run or drop later. */
+export interface TodoRecord {
+  /** Unique over all channels; menus use it, so an old menu never reaches a newer todo. */
+  id: number;
+  channelId: string;
+  /** What people see: counts from 1 in each channel. */
+  number: number;
+  text: string;
+  createdAt: string;
+}
+
+interface TodoRow {
+  id: number | bigint;
+  channel_id: string;
+  number: number | bigint;
+  text: string;
+  created_at: string;
+}
+
+function toTodo(row: TodoRow): TodoRecord {
+  return {
+    id: Number(row.id),
+    channelId: row.channel_id,
+    number: Number(row.number),
+    text: row.text,
+    createdAt: row.created_at,
+  };
+}
+
 /** What clearing a session resets; carry_summary is set separately by each caller. */
 const CLEARED_SESSION_SQL =
   "session_id = NULL, session_backend = NULL, context_tokens = NULL, recent_prompts = NULL, size_snooze_until = NULL";
@@ -246,6 +291,7 @@ export class ChannelRegistry {
     this.db.exec(SCHEMA);
     addBackendColumns(this.db);
     addSessionHygieneColumns(this.db);
+    addTodoBoardColumn(this.db);
     this.baseProjectDir = path.resolve(baseProjectDir);
   }
 
@@ -313,6 +359,7 @@ export class ChannelRegistry {
 
   unregister(channelId: string): boolean {
     this.db.prepare("DELETE FROM schedules WHERE channel_id = ?").run(channelId);
+    this.db.prepare("DELETE FROM todos WHERE channel_id = ?").run(channelId);
     const result = this.db.prepare("DELETE FROM channels WHERE channel_id = ?").run(channelId);
     return Number(result.changes) > 0;
   }
@@ -427,6 +474,61 @@ export class ChannelRegistry {
   removeSchedule(id: number): boolean {
     const result = this.db.prepare("DELETE FROM schedules WHERE id = ?").run(id);
     return Number(result.changes) > 0;
+  }
+
+  /** Adds a todo with the channel's next number (the highest one plus one). */
+  addTodo(channelId: string, text: string): TodoRecord {
+    if (!this.get(channelId)) {
+      throw new RegistryError("not-found", `Channel ${channelId} is not registered`);
+    }
+    const result = this.db.prepare(
+      "INSERT INTO todos (channel_id, number, text, created_at) " +
+        "VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM todos WHERE channel_id = ?), ?, ?)",
+    ).run(channelId, channelId, text, new Date().toISOString());
+    return this.getTodo(Number(result.lastInsertRowid))!;
+  }
+
+  getTodo(id: number): TodoRecord | null {
+    const row = this.db.prepare("SELECT * FROM todos WHERE id = ?").get(id) as unknown as TodoRow | undefined;
+    return row ? toTodo(row) : null;
+  }
+
+  findTodo(channelId: string, number: number): TodoRecord | null {
+    const row = this.db.prepare("SELECT * FROM todos WHERE channel_id = ? AND number = ?")
+      .get(channelId, number) as unknown as TodoRow | undefined;
+    return row ? toTodo(row) : null;
+  }
+
+  /** One channel's todos by number, or every channel's (channels in registration order). */
+  listTodos(channelId?: string): TodoRecord[] {
+    const rows = channelId === undefined
+      ? this.db.prepare(
+        "SELECT t.* FROM todos t JOIN channels c ON c.channel_id = t.channel_id ORDER BY c.created_at, c.channel_id, t.number",
+      ).all()
+      : this.db.prepare("SELECT * FROM todos WHERE channel_id = ? ORDER BY number").all(channelId);
+    return (rows as unknown as TodoRow[]).map(toTodo);
+  }
+
+  countTodos(channelId: string): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM todos WHERE channel_id = ?")
+      .get(channelId) as unknown as { n: number | bigint };
+    return Number(row.n);
+  }
+
+  removeTodo(id: number): boolean {
+    const result = this.db.prepare("DELETE FROM todos WHERE id = ?").run(id);
+    return Number(result.changes) > 0;
+  }
+
+  /** The message ID of the channel's pinned todo board; null when it has none. */
+  getTodoBoardMessage(channelId: string): string | null {
+    const row = this.db.prepare("SELECT todo_board_message_id AS id FROM channels WHERE channel_id = ?")
+      .get(channelId) as unknown as { id: string | null } | undefined;
+    return row?.id ?? null;
+  }
+
+  setTodoBoardMessage(channelId: string, messageId: string | null): void {
+    this.db.prepare("UPDATE channels SET todo_board_message_id = ? WHERE channel_id = ?").run(messageId, channelId);
   }
 
   markScheduleFired(id: number, dateKey: string): void {

@@ -17,7 +17,7 @@ One bot process serves many channels. Each channel has its own project folder, b
 - Only the form `@봇 할 일` ("@bot task") is a command. The bot does not run a message that has no mention, has only a reply notification, or uses `@everyone`.
 - Only the people in `ALLOWED_USER_IDS` and the bots in `AGENT_BOT_IDS` can give commands.
 - The conversation continues per channel. To start over, use `/clear`. When the conversation has grown too large, or the date has changed and the message looks like a different topic, the bot asks first ([Session questions](#session-questions)).
-- If you mention the bot again while a task is running, it queues up to one message.
+- If you mention the bot again while a task is running, it queues up to one message. The reply to a queued message has buttons that cancel it ([The waiting task](#the-waiting-task)).
 
 ## Channel roles
 
@@ -36,9 +36,12 @@ Only one channel can be registered per folder. The manager tools change only the
 | `/model value` | Model (`default` means the default value). The channel's backend validates it |
 | `/effort value` | Effort (`default` means the default value) |
 | `/auto-approve enabled` | Auto-approve tools |
-| `/stop` | Stop the running task and cancel the queued task. If a session question is open or the topic is being judged, close the question and cancel that request too |
+| `/stop [target]` | Stop the running task and cancel the queued task. If a session question is open or the topic is being judged, close the question and cancel that request too. `target`: `전체` ("all", the default) or `대기만` ("only the waiting task"), which leaves the running task and an open session question alone |
 | `/clear [mode]` | Reset the session. `mode`: `그냥 비우기` ("just clear", the default) or `요약하고 비우기` ("summarize and clear"). Refused while a task is running |
+| `/session` | How big the channel's session is, compared with `SESSION_ASK_TOKENS`, and whether to clear it |
 | `/status` | Settings and state (including the session size) |
+| `/todo add text [channel]` | Park work for the project as a todo. Starts no agent ([Todos](#todos)) |
+| `/todo list [channel]` | Show the todos, with menus that run or drop one. `channel` works only in a manager channel |
 
 ## Permissions and questions
 
@@ -68,6 +71,32 @@ Tools the manager uses:
 | `stop_channel` | Stop a channel's running task and cancel its queued task |
 | `register_channel` · `unregister_channel` | Register or unregister a `project` channel (the manager cannot unregister itself) |
 | `add_schedule` · `list_schedules` · `remove_schedule` | Add, list and remove schedules |
+| `list_todos` · `add_todo` · `run_todo` · `drop_todo` | List the todos of one channel or of all, add one, run or drop one by its number |
+
+## The waiting task
+
+A channel runs one task and keeps one more waiting. When a message has to wait, the bot answers `지금 작업이 끝나면 이어서 할게요.` ("I will continue when the current task ends.") with two buttons. Only allowed users can press them.
+
+| Button | What it does |
+|---|---|
+| `대기 취소` ("cancel the waiting task") | Removes only the waiting task. The running task goes on. Attachments saved for the cancelled task are deleted |
+| `할 일로 옮기기` ("move to the todos") | Removes the waiting task and keeps its text as a todo of the channel, to run later |
+
+The buttons disappear when the waiting task starts or when `/stop` or a restart drops it. A press that comes too late answers `이미 시작했거나 취소된 작업이에요.` ("That task already started or was cancelled."). `/stop target:대기만` does the same as `대기 취소` when the reply has scrolled away.
+
+## Todos
+
+A todo is work parked for a project: an instruction you may give the agent later, or drop. Todos are kept per channel, at most 25 per channel and 4000 characters each.
+
+- **Add**: `/todo add text:<what to do>` in the project's channel. No agent runs and no usage is spent.
+- **See**: every channel with todos has a pinned message, the board, that the bot keeps current. It lists the todos by number and has two menus: `▶ 실행할 할 일` ("todo to run") and `🗑 지울 할 일` ("todo to drop"). `/todo list` shows the same list to you alone.
+- **Run**: pick the todo in the run menu. The channel gets `▶ **할 일 실행**` ("running a todo") with the text, and the todo runs like a message from you: an idle channel may ask its session question first, and a busy channel keeps the todo waiting behind the running task. Either way it leaves the list. When a task is running and another already waits, the todo stays on the list and the bot says so.
+- **Drop**: pick the todo in the drop menu.
+- **Reminder**: when a task you started ends and todos remain, the bot adds one line: `📌 남은 할 일 2건` ("2 todos remain").
+
+A project channel sees only its own todos. In a manager channel `/todo list` shows the todos of every channel grouped by project, `/todo list channel:#app-a` shows one project's todos with its menus, and `/todo add channel:#app-a text:…` adds to another project. You can also say it in plain words there, for example "show all todos" or "run todo 2 of app-a".
+
+The board needs the bot's permission to pin messages. Without it the board is still posted and updated, only not pinned, and `/todo add` says so.
 
 ## Schedules
 
@@ -100,7 +129,7 @@ The three choices (only allowed users can press them):
 | Button | Action |
 |---|---|
 | `이어서 진행` ("continue") | Runs with the current session as it is. If it was a size question, the bot does not ask again for `SESSION_ASK_SNOOZE_HOURS` (default 2 hours). A topic question is asked again only after the date changes the next time |
-| `요약하고 비우기` | Gets one summary from the current session (without tools, about 300 words), posts it in the channel as `📝 이전 대화 요약` ("summary of the previous conversation"), clears the session, and then runs in a new session with the summary placed before the request. If the summary fails, the bot says so and runs with the existing session |
+| `요약하고 비우기` | Gets one summary from the current session (without tools, about 300 words), does not post the summary (only a short notice that the session was cleared), clears the session, and then runs in a new session with the summary placed before the request. If the summary fails, the bot says so and runs with the existing session |
 | `그냥 비우기` | Clears the session and runs in a new session |
 
 If no choice is made within 30 minutes, the bot treats it as `이어서 진행`. The bot does not clear a session unless a person chooses to. If you use `/stop` while a question is open or the topic is being judged, the bot closes the question (it changes to `🛑 /stop으로 질문을 닫고 요청을 취소했어요` ("closed the question and cancelled the request with /stop") and the buttons disappear) and does not run the waiting request. The session is left as it is, and no period without asking is set. `/stop` replies `질문을 닫고 요청을 취소했어요.` ("Closed the question and cancelled the request."), and if there was also a running task, it stops that task too. The manager's `stop_channel` cancels in the same way. A channel without a project folder is not asked, and the run step reports that the folder is missing. If the task is not accepted after you choose (the queue is full or the bot is restarting), the bot replies that the chosen cleanup was not applied either. If the bot cannot post the question, it runs with the existing session and tells the channel. If the bot restarts while a question is open, that message is lost like a queued task. Send it again.
@@ -108,7 +137,7 @@ If no choice is made within 30 minutes, the bot treats it as `이어서 진행`.
 `/clear` uses the same two methods:
 
 - `/clear` or `/clear mode:그냥 비우기` (the "just clear" mode): clears the session as before. It also deletes the recorded session size, the recent requests and any summary that was left.
-- `/clear mode:요약하고 비우기` (the "summarize and clear" mode): puts a summary-only task in the channel queue. The bot posts the summary in the channel and clears the session, and the summary is then placed before the request of the next message. Refused when a task is running or there is no session to continue.
+- `/clear mode:요약하고 비우기` (the "summarize and clear" mode): puts a summary-only task in the channel queue. The bot clears the session without posting the summary, and the summary is then placed before the request of the next message. Refused when a task is running or there is no session to continue.
 
 The setting values are in [Configuration](configuration.md#session-question-settings).
 
@@ -116,9 +145,9 @@ The setting values are in [Configuration](configuration.md#session-question-sett
 
 A message from an agent bot and a task dispatched by the manager to an idle channel go through the same two checks, but nobody is asked (a bot cannot press the buttons):
 
-- **Size** over `SESSION_ASK_TOKENS`: the bot summarizes and clears, as with `요약하고 비우기`.
+- **Size** over `SESSION_ASK_TOKENS`: the bot clears the session without a summary, as with `그냥 비우기`.
 - **Topic** (new date, 4 hours or more idle): the subject judge runs; if it answers that the topic differs, the bot clears, as with `그냥 비우기`. Otherwise the task continues in the session.
-- The channel gets one line about the choice: `🧹 세션이 커서(약 N만 토큰) 요약한 뒤 새 대화로 진행해요. (봇 요청)` or `🧹 이전 대화와 주제가 달라 새 대화로 진행해요. (봇 요청)`.
+- The channel gets one line about the choice: `🧹 세션이 커서(약 N만 토큰) 비우고 새 대화로 진행해요. (봇 요청)` or `🧹 이전 대화와 주제가 달라 새 대화로 진행해요. (봇 요청)`.
 - If the judgment fails or takes longer than 45 seconds, the task runs in the existing session. While a person's question is open in the channel, a bot task decides nothing and runs as it is.
 
 ## When another bot (an agent) gives the task

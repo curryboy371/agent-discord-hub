@@ -15,6 +15,8 @@ Korean: [README.KR.md](README.KR.md)
   channels, change settings, send a task to another channel, stop it, schedule recurring tasks.
 - **Permission prompts and questions in Discord.** A tool that needs approval shows Allow / Deny
   buttons; an agent's question shows its options as buttons. Only allowed users can press them.
+- **Todos and the waiting task.** Park work per project with `/todo add` and run or drop it later from
+  a pinned board. A message that has to wait can be cancelled, or moved to the todos, with a button.
 - **Session questions.** Before a person's task the bot offers to keep, summarize and clear, or clear a
   session that grew large or looks like it moved to another subject.
 - **Never billed per use.** Every backend runs on a subscription login only. The bot refuses to start

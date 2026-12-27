@@ -30,6 +30,7 @@ permissions:
 | Attach Files | Long output is attached as a file |
 | Read Message History | Replying to the message that gave the task |
 | Use Application Commands | The slash commands |
+| Pin Messages (Manage Messages on older servers) | Pinning the todo board of a channel. Optional: without it the board is posted but not pinned |
 
 Open the generated URL, choose your server and authorize.
 
