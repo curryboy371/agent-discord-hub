@@ -74,6 +74,58 @@ Deno.test("a list that throws does not escape the timer", () => {
   stop();
 });
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+Deno.test("a clearRunAt that rejects fires nothing and throws nothing", async () => {
+  const log: string[] = [];
+  const stop = startTodoScheduler({
+    list: () => [todo(1, local(10))],
+    clearRunAt: () => Promise.reject(new Error("db locked")),
+    fire: (t) => (log.push(`fire ${t.id}`), Promise.resolve()),
+    missed: (t) => (log.push(`missed ${t.id}`), Promise.resolve()),
+    now: () => local(10, 1),
+    intervalMs: 60_000,
+  });
+  await settle();
+  stop();
+  assertEquals(log, []);
+});
+
+Deno.test("a slow clearRunAt does not let the next tick fire the todo again", async () => {
+  const log: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => release = resolve);
+  const stop = startTodoScheduler({
+    list: () => [todo(1, local(10))], // keeps returning the todo with its runAt while clearing is pending
+    clearRunAt: () => gate,
+    fire: (t) => (log.push(`fire ${t.id}`), Promise.resolve()),
+    missed: (t) => (log.push(`missed ${t.id}`), Promise.resolve()),
+    now: () => local(10, 1),
+    intervalMs: 5,
+  });
+  await sleep(30);
+  stop(); // the todo stays listed, so stop before a later tick can legitimately see it again
+  release();
+  await sleep(10);
+  assertEquals(log, ["fire 1"]);
+});
+
+Deno.test("after stop no further tick runs", async () => {
+  let lists = 0;
+  const stop = startTodoScheduler({
+    list: () => (lists++, []),
+    clearRunAt: () => Promise.resolve(),
+    fire: () => Promise.resolve(),
+    missed: () => Promise.resolve(),
+    intervalMs: 5,
+  });
+  await sleep(20);
+  stop();
+  const seen = lists;
+  await sleep(30);
+  assertEquals(lists, seen);
+});
+
 Deno.test("only a run that stays on the list needs a notice", () => {
   const t = todo(3, null);
   assertEquals(runNotice(t, { kind: "started", todo: t }), null);

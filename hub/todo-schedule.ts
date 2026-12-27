@@ -26,6 +26,7 @@ function errorMessage(err: unknown): string {
 export function startTodoScheduler(deps: TodoSchedulerDeps): () => void {
   const now = deps.now ?? (() => new Date());
   const catchUpMs = deps.catchUpMs ?? DEFAULT_CATCH_UP_MS;
+  const inFlight = new Set<number>();
   const handle = async (todo: TodoRecord, timing: "due" | "missed"): Promise<void> => {
     try {
       // the time goes first: a failed fire is reported, not retried every tick
@@ -41,7 +42,11 @@ export function startTodoScheduler(deps: TodoSchedulerDeps): () => void {
       const at = now();
       for (const todo of deps.list()) {
         const timing = todoTiming(todo.runAt, at, catchUpMs);
-        if (timing === "due" || timing === "missed") void handle(todo, timing);
+        if (timing !== "due" && timing !== "missed") continue;
+        // clearing the time is async: until it settles the list still shows the todo, so do not start it twice
+        if (inFlight.has(todo.id)) continue;
+        inFlight.add(todo.id);
+        void handle(todo, timing).finally(() => inFlight.delete(todo.id));
       }
     } catch (err) {
       console.error("[todo-schedule] check failed:", errorMessage(err));
