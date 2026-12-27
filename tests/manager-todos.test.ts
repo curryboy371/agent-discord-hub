@@ -4,7 +4,7 @@ import { BackendRegistry } from "../backends/registry.ts";
 import type { AgentBackend } from "../backends/types.ts";
 import type { RunJob, SubmitResult } from "../hub/runner.ts";
 import { TodoService } from "../hub/todos.ts";
-import { addTodo, dropTodo, listTodos, type ManagerContext, runTodo } from "../manager/actions.ts";
+import { addTodo, dropTodo, listTodos, type ManagerContext, runTodo, scheduleTodo } from "../manager/actions.ts";
 import { managerToolDefs } from "../manager/tool-defs.ts";
 import { ChannelRegistry } from "../registry/store.ts";
 
@@ -78,9 +78,9 @@ Deno.test("list_todos shows one channel's todos, or every channel's", () => {
   registry.addTodo("c2", "bump the\nversion");
   assertEquals(
     listTodos(ctx, {}).text,
-    "channel_id | folder | number | text\nc1 | app-a | 1 | tidy the volume table\nc2 | app-b | 1 | release note\nc2 | app-b | 2 | bump the version",
+    "channel_id | folder | number | run_at | text\nc1 | app-a | 1 | - | tidy the volume table\nc2 | app-b | 1 | - | release note\nc2 | app-b | 2 | - | bump the version",
   );
-  assertEquals(listTodos(ctx, { channel: "app-b" }).text, "channel_id | folder | number | text\nc2 | app-b | 1 | release note\nc2 | app-b | 2 | bump the version");
+  assertEquals(listTodos(ctx, { channel: "app-b" }).text, "channel_id | folder | number | run_at | text\nc2 | app-b | 1 | - | release note\nc2 | app-b | 2 | - | bump the version");
   assertEquals(listTodos(ctx, { channel: "app-a" }).text.split("\n").length, 2);
   assertEquals(listTodos(ctx, { channel: "nope" }).ok, false);
 });
@@ -132,11 +132,54 @@ Deno.test("without the todo service the todo tools say so instead of failing", a
   }
 });
 
-Deno.test("the manager has the four todo tools", async () => {
+Deno.test("the manager has the five todo tools", async () => {
   const { ctx, registry } = fixture();
   const defs = managerToolDefs([backend]);
-  assertEquals(defs.map((d) => d.name).filter((n) => n.includes("todo")), ["list_todos", "add_todo", "run_todo", "drop_todo"]);
+  assertEquals(defs.map((d) => d.name).filter((n) => n.includes("todo")), ["list_todos", "add_todo", "run_todo", "drop_todo", "schedule_todo"]);
   const add = defs.find((d) => d.name === "add_todo")!;
   assertEquals((await add.handler(ctx, { channel: "c1", text: "from the tool" })).ok, true);
   assertEquals(registry.countTodos("c1"), 1);
+});
+
+function tomorrowAt(time: string): string {
+  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+}
+
+Deno.test("add_todo with at stores the run time", async () => {
+  const { ctx, registry } = fixture();
+  const result = await addTodo(ctx, { channel: "app-a", text: "later", at: tomorrowAt("09:00") });
+  assertEquals(result.ok, true);
+  assert(result.text.includes("It runs at "));
+  assert(registry.listTodos("c1")[0].runAt !== null);
+  assert(listTodos(ctx, {}).text.includes("09:00 | later"));
+});
+
+Deno.test("add_todo refuses a bad time, a past time and a manager channel", async () => {
+  const { ctx, registry } = fixture();
+  assertEquals((await addTodo(ctx, { channel: "app-a", text: "x", at: "soon" })).ok, false);
+  assertEquals((await addTodo(ctx, { channel: "app-a", text: "x", at: "2020-01-01 09:00" })).text.includes("already past"), true);
+  assertEquals((await addTodo(ctx, { channel: "m", text: "x", at: tomorrowAt("09:00") })).ok, false);
+  assertEquals(registry.listTodos().length, 0);
+});
+
+Deno.test("schedule_todo sets, changes and clears a time by number", async () => {
+  const { ctx, registry } = fixture();
+  registry.addTodo("c1", "a");
+  const set = await scheduleTodo(ctx, { channel: "app-a", number: 1, at: tomorrowAt("09:00") });
+  assertEquals(set.ok, true);
+  assert(registry.listTodos("c1")[0].runAt !== null);
+  const cleared = await scheduleTodo(ctx, { channel: "app-a", number: 1 });
+  assertEquals(cleared, { ok: true, text: "Todo #1 of c1 has no run time any more; it stays in the list." });
+  assertEquals(registry.listTodos("c1")[0].runAt, null);
+});
+
+Deno.test("schedule_todo reports a missing todo, a bad time and missing todos support", async () => {
+  const { ctx, registry } = fixture();
+  assertEquals((await scheduleTodo(ctx, { channel: "app-a", number: 9, at: tomorrowAt("09:00") })).ok, false);
+  registry.addTodo("c1", "a");
+  assertEquals((await scheduleTodo(ctx, { channel: "app-a", number: 1, at: "soon" })).ok, false);
+  const without = fixture({ withoutTodos: true });
+  assertEquals((await scheduleTodo(without.ctx, { channel: "app-a", number: 1 })).text, "Todos are not available in this bot.");
 });

@@ -4,6 +4,7 @@ import { type BackendSwitchPlan, planBackendSwitch } from "../backends/switch.ts
 import type { ChannelRunner } from "../hub/runner.ts";
 import type { SessionGate } from "../hub/session-gate.ts";
 import { describeDays, parseDays, parseTime, type ScheduleRecord } from "../hub/schedule.ts";
+import { formatRunAt, parseRunAt } from "../hub/todo-time.ts";
 import { MAX_TODO_TEXT, MAX_TODOS, type TodoService } from "../hub/todos.ts";
 import {
   type ChannelPatch,
@@ -34,7 +35,7 @@ export interface ManagerContext {
    */
   sessionGate?: Pick<SessionGate, "cancel" | "check">;
   /** The todos of every channel (absent = the todo tools answer that todos are not available). */
-  todos?: Pick<TodoService, "list" | "find" | "add" | "drop" | "run">;
+  todos?: Pick<TodoService, "list" | "find" | "add" | "drop" | "run" | "reschedule">;
   announce: (channelId: string, text: string) => Promise<void>;
   managerChannelId: string;
   guildId: string;
@@ -288,6 +289,18 @@ function oneLine(text: string, max: number): string {
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }
 
+const TIME_FORMAT_HELP = "Use `YYYY-MM-DD HH:MM` or `HH:MM` (24-hour, the bot host's local time).";
+
+/** The `at` argument as a time: null when it is empty; a failure when it cannot be used. */
+function readRunAt(text: string | undefined): { at: Date | null } | { error: ActionResult } {
+  if (text === undefined || text.trim() === "") return { at: null };
+  const parsed = parseRunAt(text, new Date());
+  if (parsed.ok) return { at: parsed.at };
+  return {
+    error: fail(parsed.reason === "past" ? `That time is already past. ${TIME_FORMAT_HELP}` : `Cannot read that time. ${TIME_FORMAT_HELP}`),
+  };
+}
+
 export function listTodos(ctx: ManagerContext, input: { channel?: string }): ActionResult {
   if (!ctx.todos) return NO_TODOS;
   let channelId: string | undefined;
@@ -300,19 +313,24 @@ export function listTodos(ctx: ManagerContext, input: { channel?: string }): Act
   if (todos.length === 0) return ok(channelId ? `Channel ${channelId} has no todos.` : "No todos.");
   const folders = new Map(ctx.registry.list().map((r) => [r.channelId, folderName(r)]));
   return ok(
-    "channel_id | folder | number | text\n" +
-      todos.map((t) => [t.channelId, folders.get(t.channelId) ?? "(unregistered)", t.number, oneLine(t.text, 200)].join(" | ")).join("\n"),
+    "channel_id | folder | number | run_at | text\n" +
+      todos.map((t) =>
+        [t.channelId, folders.get(t.channelId) ?? "(unregistered)", t.number, t.runAt ? formatRunAt(t.runAt) : "-", oneLine(t.text, 200)].join(" | ")
+      ).join("\n"),
   );
 }
 
-export async function addTodo(ctx: ManagerContext, input: { channel: string; text: string }): Promise<ActionResult> {
+export async function addTodo(ctx: ManagerContext, input: { channel: string; text: string; at?: string }): Promise<ActionResult> {
   if (!ctx.todos) return NO_TODOS;
   const resolved = resolveChannel(ctx, input.channel);
   if ("error" in resolved) return resolved.error;
   const target = resolved.record;
-  const added = await ctx.todos.add(target.channelId, input.text);
+  const time = readRunAt(input.at);
+  if ("error" in time) return time.error;
+  const added = await ctx.todos.add(target.channelId, input.text, time.at);
   if (added.ok) {
-    return ok(`Added todo #${added.todo.number} to ${target.channelId} (${folderName(target)}): ${oneLine(added.todo.text, 200)}`);
+    const when = added.todo.runAt ? ` It runs at ${formatRunAt(added.todo.runAt)}.` : "";
+    return ok(`Added todo #${added.todo.number} to ${target.channelId} (${folderName(target)}): ${oneLine(added.todo.text, 200)}${when}`);
   }
   switch (added.reason) {
     case "empty":
@@ -384,4 +402,24 @@ export async function dropTodo(ctx: ManagerContext, input: { channel: string; nu
   return dropped
     ? ok(`Dropped todo #${dropped.number} of ${dropped.channelId}: ${oneLine(dropped.text, 200)}`)
     : fail(`Channel ${resolved.target.channelId} has no todo #${input.number} any more.`);
+}
+
+export async function scheduleTodo(ctx: ManagerContext, input: { channel: string; number: number; at?: string }): Promise<ActionResult> {
+  if (!ctx.todos) return NO_TODOS;
+  const resolved = resolveTodo(ctx, input);
+  if ("error" in resolved) return resolved.error;
+  const { target, todo } = resolved;
+  const time = readRunAt(input.at);
+  if ("error" in time) return time.error;
+  const result = await ctx.todos.reschedule(todo.id, time.at);
+  if (!result.ok) {
+    return result.reason === "manager-channel"
+      ? fail("A todo of the manager channel cannot have a run time.")
+      : fail(`Channel ${target.channelId} has no todo #${todo.number} any more.`);
+  }
+  return ok(
+    result.todo.runAt
+      ? `Todo #${todo.number} of ${target.channelId} will run at ${formatRunAt(result.todo.runAt)}.`
+      : `Todo #${todo.number} of ${target.channelId} has no run time any more; it stays in the list.`,
+  );
 }

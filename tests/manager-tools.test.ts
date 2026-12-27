@@ -30,6 +30,7 @@ Deno.test("the Claude in-process server still offers the same manager tools", as
       "add_todo",
       "run_todo",
       "drop_todo",
+      "schedule_todo",
     ]);
   } finally {
     await client.close();

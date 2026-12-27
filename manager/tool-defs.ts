@@ -16,6 +16,7 @@ import {
   registerChannel,
   removeSchedule,
   runTodo,
+  scheduleTodo,
   setChannelConfig,
   stopChannel,
   unregisterChannel,
@@ -55,6 +56,9 @@ export function toToolResult(result: ActionResult): { content: { type: "text"; t
 }
 
 const channelArg = z.string().describe("Channel ID, or the project folder name (e.g. app-a)");
+const atArg = z.string().optional().describe(
+  "When the bot runs it by itself, as `YYYY-MM-DD HH:MM` or `HH:MM` (24-hour, bot host local time; a bare time is today, or tomorrow when it has passed). Empty = no time.",
+);
 const todoNumberArg = z.number().int().describe("The todo's number in that channel, e.g. 2");
 
 /** The manager tools. Argument descriptions name the enabled backends and their values. */
@@ -140,7 +144,7 @@ export function managerToolDefs(backends: readonly AgentBackend[]): ManagerToolD
     ),
     define(
       "add_todo",
-      "Park work for a channel as a todo. Nothing runs until someone runs the todo.",
+      "Park work for a channel as a todo. Nothing runs until someone runs the todo, or until `at` when it is given (then it runs once by itself, and the users are pinged).",
       {
         channel: channelArg,
         text: z.string().describe("The full instruction to run later in that channel"),
@@ -158,6 +162,12 @@ export function managerToolDefs(backends: readonly AgentBackend[]): ManagerToolD
       "Drop a channel's todo without running it, by its number from list_todos.",
       { channel: channelArg, number: todoNumberArg },
       (ctx, args) => dropTodo(ctx, args),
+    ),
+    define(
+      "schedule_todo",
+      "Set, change or clear the time a channel's todo runs by itself, by its number from list_todos. Leave `at` empty to clear it; the todo then stays in the list.",
+      { channel: channelArg, number: todoNumberArg, at: atArg },
+      (ctx, args) => scheduleTodo(ctx, args),
     ),
   ];
 }
