@@ -1,5 +1,5 @@
 // hub/todo-commands.ts
-// `/todo add` and `/todo list`, and the run and drop menus of a todo list. A project channel sees its
+// `/todo add`, `/todo schedule` and `/todo list`, and the run and drop menus of a todo list. A project channel sees its
 // own todos; a manager channel sees every channel's.
 import {
   type ChatInputCommandInteraction,
@@ -10,22 +10,31 @@ import * as path from "https://deno.land/std@0.208.0/path/mod.ts";
 import type { ChannelRecord, ChannelRegistry, TodoRecord } from "../registry/store.ts";
 import { busyReply } from "./session-gate.ts";
 import { boardMessage, parseTodoMenuId, todoMenuId } from "./todo-board.ts";
+import { formatRunAt, parseRunAt } from "./todo-time.ts";
 import { type AddTodoResult, boardView, MAX_TODO_TEXT, MAX_TODOS, type RunTodoResult, type TodoService } from "./todos.ts";
 
 export { todoMenuId };
 
 export interface TodoCommandDeps {
   registry: Pick<ChannelRegistry, "get" | "list" | "listTodos" | "getTodo">;
-  todos: Pick<TodoService, "add" | "drop" | "run">;
+  todos: Pick<TodoService, "add" | "drop" | "run" | "find" | "reschedule">;
   allowedUserIds: ReadonlySet<string>;
 }
 
 export function buildTodoCommand() {
   const channelOption = "다른 프로젝트 채널 (매니저 채널에서만)";
+  const atOption = "실행할 시각: 2026-12-30 09:00 또는 09:00 (봇이 도는 컴퓨터의 시간)";
   return new SlashCommandBuilder().setName("todo").setDescription("프로젝트 할 일: 쌓아 두고 나중에 실행하거나 지우기")
     .addSubcommand((s) =>
-      s.setName("add").setDescription("할 일 추가 (에이전트는 실행하지 않아요)")
+      s.setName("add").setDescription("할 일 추가 (시각을 정하면 그때 자동 실행)")
         .addStringOption((o) => o.setName("text").setDescription("나중에 실행할 내용").setRequired(true).setMaxLength(MAX_TODO_TEXT))
+        .addChannelOption((o) => o.setName("channel").setDescription(channelOption))
+        .addStringOption((o) => o.setName("at").setDescription(atOption))
+    )
+    .addSubcommand((s) =>
+      s.setName("schedule").setDescription("할 일의 실행 시각 정하기 (시각을 비우면 예약 풀기)")
+        .addIntegerOption((o) => o.setName("number").setDescription("할 일 번호").setRequired(true).setMinValue(1))
+        .addStringOption((o) => o.setName("at").setDescription(atOption))
         .addChannelOption((o) => o.setName("channel").setDescription(channelOption))
     )
     .addSubcommand((s) =>
@@ -45,6 +54,16 @@ const PIN_HINT = "(보드를 고정하지 못했어요. 봇에 메시지 고정 
 const ALL_LIST_MAX = 1800;
 const ALL_LINE_MAX = 80;
 const ADDED_TEXT_MAX = 200;
+const BAD_TIME = "시각은 `2026-12-30 09:00` 또는 `09:00` 형식으로 적어 주세요 (24시간, 봇이 도는 컴퓨터의 시간).";
+const PAST_TIME = "이미 지난 시각이에요. 앞으로의 시각을 적어 주세요.";
+
+/** The `at` option as a time: null when it is empty; a message when it cannot be used. */
+function readRunAt(text: string | null): { at: Date | null } | { error: string } {
+  if (text === null || text.trim() === "") return { at: null };
+  const parsed = parseRunAt(text, new Date());
+  if (parsed.ok) return { at: parsed.at };
+  return { error: parsed.reason === "past" ? PAST_TIME : BAD_TIME };
+}
 
 function folderOf(record: ChannelRecord): string {
   return path.basename(record.projectPath);
@@ -89,7 +108,8 @@ function addReply(result: AddTodoResult, folder: string | null): string {
     }
   }
   const where = folder ? `**${folder}** ` : "";
-  const added = `${where}할 일 ${result.todo.number}번으로 추가했어요: ${cut(result.todo.text, ADDED_TEXT_MAX)}`;
+  const when = result.todo.runAt ? `\n⏰ ${formatRunAt(result.todo.runAt)}에 자동으로 실행해요.` : "";
+  const added = `${where}할 일 ${result.todo.number}번으로 추가했어요: ${cut(result.todo.text, ADDED_TEXT_MAX)}${when}`;
   return result.pinned === false ? `${added}\n${PIN_HINT}` : added;
 }
 
@@ -146,10 +166,38 @@ export async function handleTodoCommand(i: ChatInputCommandInteraction, deps: To
     const elsewhere = target.channelId !== current.channelId;
     const sub = i.options.getSubcommand();
     if (sub === "add") {
+      const time = readRunAt(i.options.getString("at"));
+      if ("error" in time) {
+        await i.reply({ content: time.error, ephemeral: true });
+        return;
+      }
       // the board is posted and pinned before the answer, which can take longer than Discord waits
       await i.deferReply();
-      const result = await deps.todos.add(target.channelId, i.options.getString("text", true));
+      const result = await deps.todos.add(target.channelId, i.options.getString("text", true), time.at);
       await i.editReply(addReply(result, elsewhere ? folderOf(target) : null));
+      return;
+    }
+    if (sub === "schedule") {
+      const number = i.options.getInteger("number", true);
+      const todo = deps.todos.find(target.channelId, number);
+      if (!todo) {
+        await i.reply({ content: `${number}번 할 일이 없어요.`, ephemeral: true });
+        return;
+      }
+      const time = readRunAt(i.options.getString("at"));
+      if ("error" in time) {
+        await i.reply({ content: time.error, ephemeral: true });
+        return;
+      }
+      await i.deferReply();
+      const result = await deps.todos.reschedule(todo.id, time.at);
+      if (!result.ok) {
+        await i.editReply(result.reason === "manager-channel" ? "매니저 채널의 할 일에는 시각을 정할 수 없어요." : GONE);
+      } else if (result.todo.runAt) {
+        await i.editReply(`할 일 ${number}번을 ⏰ ${formatRunAt(result.todo.runAt)}에 자동으로 실행해요.`);
+      } else {
+        await i.editReply(`할 일 ${number}번의 예약을 풀었어요. 목록에는 그대로 남아 있어요.`);
+      }
       return;
     }
     if (sub === "list") {

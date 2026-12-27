@@ -50,14 +50,20 @@ function setup(options: { pinFails?: boolean; submit?: SubmitResult } = {}) {
     };
     return { base, sent };
   };
-  const command = async (channelId: string, sub: "add" | "list", args: { text?: string; channel?: string } = {}, userId = "u1") => {
+  const command = async (
+    channelId: string,
+    sub: "add" | "list" | "schedule",
+    args: { text?: string; channel?: string; at?: string; number?: number } = {},
+    userId = "u1",
+  ) => {
     const { base, sent } = interaction(channelId, userId);
     const i = {
       ...base,
       commandName: "todo",
       options: {
         getSubcommand: () => sub,
-        getString: (key: string) => (key === "text" ? args.text ?? null : null),
+        getString: (key: string) => (key === "text" ? args.text ?? null : key === "at" ? args.at ?? null : null),
+        getInteger: (key: string) => (key === "number" ? args.number ?? null : null),
         getChannel: (key: string) => (key === "channel" && args.channel ? { id: args.channel } : null),
       },
     } as unknown as ChatInputCommandInteraction;
@@ -81,11 +87,12 @@ function menus(sent: Sent): [string, string[]][] {
   });
 }
 
-Deno.test("/todo has add and list, each with an optional channel", () => {
+Deno.test("/todo has add, schedule and list", () => {
   const command = buildTodoCommand() as unknown as { name: string; options: { name: string; options: { name: string; required?: boolean }[] }[] };
   assertEquals(command.name, "todo");
   assertEquals(command.options.map((s) => [s.name, s.options.map((o) => `${o.name}${o.required ? "!" : ""}`)]), [
-    ["add", ["text!", "channel"]],
+    ["add", ["text!", "channel", "at"]],
+    ["schedule", ["number!", "at", "channel"]],
     ["list", ["channel"]],
   ]);
 });
@@ -235,4 +242,62 @@ Deno.test("only allowed users may use the menus, and other menus are not handled
   assertEquals(t.registry.countTodos("c1"), 1);
   const foreign = { customId: "something-else", values: ["1"], user: { id: "u1" }, channelId: "c1" } as unknown as StringSelectMenuInteraction;
   assertEquals(await handleTodoMenu(foreign, { registry: t.registry, todos: {} as TodoService, allowedUserIds: new Set(["u1"]) }), false);
+});
+
+function tomorrowAt(time: string): string {
+  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+}
+
+Deno.test("/todo add with at stores the run time and says when it runs", async () => {
+  const t = setup();
+  const sent = await t.command("c1", "add", { text: "later", at: tomorrowAt("09:00") });
+  const todo = t.registry.listTodos("c1")[0];
+  assert(todo.runAt !== null);
+  assert(sent.at(-1)?.content?.includes("⏰"));
+  assert(sent.at(-1)?.content?.includes("09:00에 자동으로 실행해요"));
+});
+
+Deno.test("/todo add with a bad or past time stores nothing and says why", async () => {
+  const t = setup();
+  const bad = await t.command("c1", "add", { text: "x", at: "soon" });
+  assertEquals(bad.at(-1)?.ephemeral, true);
+  assert(bad.at(-1)?.content?.includes("형식"));
+  const past = await t.command("c1", "add", { text: "x", at: "2020-01-01 09:00" });
+  assert(past.at(-1)?.content?.includes("이미 지난 시각"));
+  assertEquals(t.registry.listTodos("c1").length, 0);
+});
+
+Deno.test("/todo schedule sets, changes and clears a time", async () => {
+  const t = setup();
+  await t.command("c1", "add", { text: "a" });
+  const set = await t.command("c1", "schedule", { number: 1, at: tomorrowAt("09:00") });
+  assert(set.at(-1)?.content?.includes("1번"));
+  const first = t.registry.listTodos("c1")[0].runAt;
+  assert(first !== null);
+  await t.command("c1", "schedule", { number: 1, at: tomorrowAt("10:00") });
+  assert(t.registry.listTodos("c1")[0].runAt !== first);
+  const cleared = await t.command("c1", "schedule", { number: 1 });
+  assert(cleared.at(-1)?.content?.includes("예약을 풀었어요"));
+  assertEquals(t.registry.listTodos("c1")[0].runAt, null);
+});
+
+Deno.test("/todo schedule answers for a missing todo and a bad time", async () => {
+  const t = setup();
+  const none = await t.command("c1", "schedule", { number: 5, at: tomorrowAt("09:00") });
+  assertEquals(none.at(-1)?.content, "5번 할 일이 없어요.");
+  await t.command("c1", "add", { text: "a" });
+  const bad = await t.command("c1", "schedule", { number: 1, at: "soon" });
+  assert(bad.at(-1)?.content?.includes("형식"));
+  assertEquals(t.registry.listTodos("c1")[0].runAt, null);
+});
+
+Deno.test("/todo schedule is for allowed users, and a manager channel can name another channel", async () => {
+  const t = setup();
+  await t.command("c1", "add", { text: "a" });
+  const denied = await t.command("c1", "schedule", { number: 1, at: tomorrowAt("09:00") }, "u2");
+  assertEquals(denied.at(-1)?.content, "허용된 사용자만 쓸 수 있어요.");
+  await t.command("m", "schedule", { number: 1, at: tomorrowAt("09:00"), channel: "c1" });
+  assert(t.registry.listTodos("c1")[0].runAt !== null);
 });
