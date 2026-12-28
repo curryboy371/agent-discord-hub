@@ -26,11 +26,11 @@ import { PendingAnswers } from "./hub/pending-answers.ts";
 import { handleQueueButton, QueuedReplies } from "./hub/queued-replies.ts";
 import { ChannelRunner } from "./hub/runner.ts";
 import { describeDays, parseHolidays, type ScheduleRecord, startScheduler } from "./hub/schedule.ts";
-import { missedNotice, runNotice, startTodoScheduler } from "./hub/todo-schedule.ts";
 import { SessionGate } from "./hub/session-gate.ts";
 import { askSessionQuestion } from "./hub/session-question.ts";
 import { openTodoBoard } from "./hub/todo-board.ts";
 import { buildTodoCommand, handleTodoCommand, handleTodoMenu } from "./hub/todo-commands.ts";
+import { missedNotice, runNotice, startTodoScheduler } from "./hub/todo-schedule.ts";
 import { TodoService } from "./hub/todos.ts";
 import { botJudge } from "./hub/topic-judge.ts";
 import { ChannelRegistry, type TodoRecord } from "./registry/store.ts";
@@ -190,7 +190,9 @@ async function fireTodo(todo: TodoRecord): Promise<void> {
   await channel.send({
     content: `${mention} ⏰ **예약된 할 일** ${todo.number}번이 시작할 시간이에요`,
     allowedMentions: { users },
-  });
+  }).catch((err) =>
+    console.warn(`[todo-schedule] todo ${todo.id}: ping failed:`, err instanceof Error ? err.message : String(err))
+  );
   const notice = runNotice(todo, await todos.run(todo.id, "manager"));
   if (notice) await channel.send({ content: notice, allowedMentions: { parse: [] } });
 }
