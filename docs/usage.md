@@ -40,7 +40,8 @@ Only one channel can be registered per folder. The manager tools change only the
 | `/clear [mode]` | Reset the session. `mode`: `그냥 비우기` ("just clear", the default) or `요약하고 비우기` ("summarize and clear"). Refused while a task is running |
 | `/session` | How big the channel's session is, compared with `SESSION_ASK_TOKENS`, and whether to clear it |
 | `/status` | Settings and state (including the session size) |
-| `/todo add text [channel]` | Park work for the project as a todo. Starts no agent ([Todos](#todos)) |
+| `/todo add text [channel] [at]` | Park work for the project as a todo, optionally run at a time ([Todos](#todos)) |
+| `/todo schedule number [at] [channel]` | Set, change or clear the time a todo runs by itself |
 | `/todo list [channel]` | Show the todos, with menus that run or drop one. `channel` works only in a manager channel |
 
 ## Permissions and questions
@@ -71,7 +72,7 @@ Tools the manager uses:
 | `stop_channel` | Stop a channel's running task and cancel its queued task |
 | `register_channel` · `unregister_channel` | Register or unregister a `project` channel (the manager cannot unregister itself) |
 | `add_schedule` · `list_schedules` · `remove_schedule` | Add, list and remove schedules |
-| `list_todos` · `add_todo` · `run_todo` · `drop_todo` | List the todos of one channel or of all, add one, run or drop one by its number |
+| `list_todos` · `add_todo` · `run_todo` · `drop_todo` · `schedule_todo` | List the todos of one channel or of all, add one, run or drop one by its number, set or clear a todo's run time |
 
 ## The waiting task
 
@@ -89,6 +90,10 @@ The buttons disappear when the waiting task starts or when `/stop` or a restart 
 A todo is work parked for a project: an instruction you may give the agent later, or drop. Todos are kept per channel, at most 25 per channel and 4000 characters each.
 
 - **Add**: `/todo add text:<what to do>` in the project's channel. No agent runs and no usage is spent.
+- **Add with a time**: `/todo add text:<what to do> at:<when>`. `at` is `2026-12-30 09:00` or `09:00` (today, or tomorrow when it has passed), in the bot host's local time. At that time the bot pings you and runs the todo once in its channel like a task of the bot; it leaves the list. Without `at` the todo only waits.
+- **Change the time**: `/todo schedule number:<n> at:<when>` sets or changes it; leave `at` empty to clear it (the todo stays on the list). The board shows `⏰ 12-30 09:00` before a timed todo. A past time is refused, and a manager channel's own todos cannot have a time.
+- **Missed times**: if the bot was off, a todo runs when it starts again, up to 2 hours after its time. Later than that it does not run: the time is cleared, the todo stays, and the channel is told. The same happens (with a notice) when a task is running and another already waits, or the bot is restarting.
+- **Session**: a timed todo does not ask. Like a task from an agent bot, a large session or a different subject is cleared without a summary and the channel is told; if the check itself fails, the existing session is kept.
 - **See**: every channel with todos has a pinned message, the board, that the bot keeps current. It lists the todos by number and has two menus: `▶ 실행할 할 일` ("todo to run") and `🗑 지울 할 일` ("todo to drop"). `/todo list` shows the same list to you alone.
 - **Run**: pick the todo in the run menu. The channel gets `▶ **할 일 실행**` ("running a todo") with the text, and the todo runs like a message from you: an idle channel may ask its session question first, and a busy channel keeps the todo waiting behind the running task. Either way it leaves the list. When a task is running and another already waits, the todo stays on the list and the bot says so.
 - **Drop**: pick the todo in the drop menu.

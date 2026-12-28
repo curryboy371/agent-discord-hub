@@ -2,6 +2,16 @@
 
 Korean: [CHANGELOG.KR.md](CHANGELOG.KR.md)
 
+## 0.3.0 (2026-12-28)
+
+- Timed todos: `/todo add … at:2026-12-30 09:00` (or `09:00`) runs the todo once at that time, pings the
+  allowed users and removes it from the list. `/todo schedule` sets, changes or clears the time; the
+  manager does the same in plain words (`add_todo` with `at`, new `schedule_todo`).
+- A timed todo whose time passed while the bot was off still runs within 2 hours; later, its time is
+  cleared and the channel is told. It does not ask about the session: a large session or another subject
+  is cleared like a task from an agent bot, and a failed check keeps the session.
+- The registry gains `todos.run_at`; an existing database is upgraded when it opens.
+
 ## 0.2.0 (2026-12-27)
 
 - Cancel only the waiting task: the reply to a queued message has the buttons `대기 취소` and

@@ -26,13 +26,14 @@ import { PendingAnswers } from "./hub/pending-answers.ts";
 import { handleQueueButton, QueuedReplies } from "./hub/queued-replies.ts";
 import { ChannelRunner } from "./hub/runner.ts";
 import { describeDays, parseHolidays, type ScheduleRecord, startScheduler } from "./hub/schedule.ts";
+import { missedNotice, runNotice, startTodoScheduler } from "./hub/todo-schedule.ts";
 import { SessionGate } from "./hub/session-gate.ts";
 import { askSessionQuestion } from "./hub/session-question.ts";
 import { openTodoBoard } from "./hub/todo-board.ts";
 import { buildTodoCommand, handleTodoCommand, handleTodoMenu } from "./hub/todo-commands.ts";
 import { TodoService } from "./hub/todos.ts";
 import { botJudge } from "./hub/topic-judge.ts";
-import { ChannelRegistry } from "./registry/store.ts";
+import { ChannelRegistry, type TodoRecord } from "./registry/store.ts";
 import { loadEnvFile } from "./hub/env-file.ts";
 
 await loadEnvFile();
@@ -177,6 +178,30 @@ async function fireSchedule(s: ScheduleRecord): Promise<void> {
   }
 }
 
+/** Ping the users, then run a timed todo in its channel as a task of the bot (the session is judged without asking). */
+async function fireTodo(todo: TodoRecord): Promise<void> {
+  const channel = await fetchTextChannel(todo.channelId);
+  if (!channel) {
+    console.warn(`[todo-schedule] todo ${todo.id}: channel ${todo.channelId} is not reachable`);
+    return;
+  }
+  const users = [...config.allowedUserIds];
+  const mention = users.map((id) => `<@${id}>`).join(" ");
+  await channel.send({
+    content: `${mention} ⏰ **예약된 할 일** ${todo.number}번이 시작할 시간이에요`,
+    allowedMentions: { users },
+  });
+  const notice = runNotice(todo, await todos.run(todo.id, "manager"));
+  if (notice) await channel.send({ content: notice, allowedMentions: { parse: [] } });
+}
+
+/** Tell the channel that a timed todo's time passed while the bot could not run it. */
+async function reportMissedTodo(todo: TodoRecord): Promise<void> {
+  const channel = await fetchTextChannel(todo.channelId);
+  if (!channel) return;
+  await channel.send({ content: missedNotice(todo), allowedMentions: { parse: [] } });
+}
+
 /** The channel as a text channel, or an error for the session gate (which then runs the job unchanged). */
 async function reachableChannel(channelId: string): Promise<GuildTextBasedChannel> {
   const channel = await fetchTextChannel(channelId);
@@ -282,6 +307,7 @@ async function reportInterruptedJobs(): Promise<void> {
 const GATEWAY_STALE_MS = 180_000;
 let stopHealthCheck: (() => void) | undefined;
 let stopScheduler: (() => void) | undefined;
+let stopTodoScheduler: (() => void) | undefined;
 
 client.once(Events.ClientReady, async (ready) => {
   console.log(`✓ Logged in as ${ready.user.tag}; ${registry.list().length} channel(s) registered`);
@@ -310,6 +336,15 @@ client.once(Events.ClientReady, async (ready) => {
     isHoliday: isScheduleHoliday,
   });
   console.log(`✓ Scheduler started; ${registry.listSchedules().length} schedule(s)`);
+  stopTodoScheduler ??= startTodoScheduler({
+    list: () => registry.listTimedTodos(),
+    clearRunAt: async (todo) => {
+      await todos.reschedule(todo.id, null);
+    },
+    fire: fireTodo,
+    missed: reportMissedTodo,
+  });
+  console.log(`✓ Todo scheduler started; ${registry.listTimedTodos().length} timed todo(s)`);
   const hygiene = config.sessionHygiene;
   console.log(
     `✓ Session questions: size ${hygiene.askTokens > 0 ? `at ${hygiene.askTokens} tokens (snooze ${hygiene.snoozeHours}h)` : "off"}, ` +
@@ -334,6 +369,7 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`${signal} received, shutting down`);
   stopHealthCheck?.();
   stopScheduler?.();
+  stopTodoScheduler?.();
   await runner.shutdown(SHUTDOWN_GRACE_MS);
   // neither a failure nor a hang of the local MCP server may hold up the rest of the shutdown
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
