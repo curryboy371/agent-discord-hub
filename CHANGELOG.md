@@ -2,6 +2,14 @@
 
 Korean: [CHANGELOG.KR.md](CHANGELOG.KR.md)
 
+## 0.3.1 (2026-12-28)
+
+- Lower token use with Claude, with no change in what the bot does: a session is summarized by Claude
+  Code at 200,000 tokens instead of at the model's full window, and a task waits for MCP servers
+  before its first turn, so their tool lists are not added to the session again on every message.
+  Both are defaults for `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_CODE_MCP_STARTUP_WAIT_MS`,
+  which `.env` can change.
+
 ## 0.3.0 (2026-12-28)
 
 - Timed todos: `/todo add … at:2026-12-30 09:00` (or `09:00`) runs the todo once at that time, pings the

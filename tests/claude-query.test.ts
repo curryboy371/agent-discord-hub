@@ -1,6 +1,6 @@
 // tests/claude-query.test.ts
 import { assertEquals } from "jsr:@std/assert@1";
-import { isResumeFailure, projectMcpServers, toolGate } from "../backends/claude/query.ts";
+import { cliEnv, isResumeFailure, projectMcpServers, toolGate } from "../backends/claude/query.ts";
 
 Deno.test("tool gate: questions, the run's MCP tools, then the permission prompt", async () => {
   const asked: string[] = [];
@@ -50,4 +50,18 @@ Deno.test("project MCP servers: stdio entries with the folder put into arguments
 Deno.test("resume failure is recognised by the CLI's text only", () => {
   assertEquals(isResumeFailure(new Error("No conversation found with session ID: abc")), true);
   assertEquals(isResumeFailure(new Error("Claude Code process exited with code 1")), false);
+});
+
+Deno.test("CLI env: token-saving defaults that the bot's own environment overrides, and no billing switch", () => {
+  const plain = cliEnv({ HOME: "/home/u", ANTHROPIC_API_KEY: "sk-x" });
+  assertEquals(plain, {
+    HOME: "/home/u",
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
+    CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "10000",
+    CLAUDE_CODE_ENABLE_TASKS: "1",
+  });
+  const set = cliEnv({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000", CLAUDE_CODE_MCP_STARTUP_WAIT_MS: " " });
+  assertEquals(set.CLAUDE_CODE_AUTO_COMPACT_WINDOW, "400000");
+  // a blank value is not a setting
+  assertEquals(set.CLAUDE_CODE_MCP_STARTUP_WAIT_MS, "10000");
 });

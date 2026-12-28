@@ -2,6 +2,13 @@
 
 English: [CHANGELOG.md](CHANGELOG.md)
 
+## 0.3.1 (2026-12-28)
+
+- 봇의 동작은 그대로 두고 Claude 토큰 사용을 줄였습니다. Claude Code가 세션을 모델의 전체 창이
+  아니라 20만 토큰에서 요약하고, 작업이 첫 턴 전에 MCP 서버 연결을 기다려서 메시지마다 도구
+  목록이 세션에 다시 들어가지 않습니다. 둘 다 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`와
+  `CLAUDE_CODE_MCP_STARTUP_WAIT_MS`의 기본값이며 `.env`에서 바꿀 수 있습니다.
+
 ## 0.3.0 (2026-12-28)
 
 - 시각을 정한 할 일: `/todo add … at:2026-12-30 09:00`(또는 `09:00`)이면 그 시각에 할 일을 한 번

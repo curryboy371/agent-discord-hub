@@ -41,6 +41,29 @@ export interface ClaudeRunResult {
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
+/**
+ * CLI settings that keep a channel's session cheap; a value in the bot's own environment (`.env`) wins.
+ * - CLAUDE_CODE_AUTO_COMPACT_WINDOW: compact a session at this many tokens instead of at the model's
+ *   full window, because every request re-reads the whole session.
+ * - CLAUDE_CODE_MCP_STARTUP_WAIT_MS: wait this long for MCP servers before the first turn. Each message
+ *   is a new process, and a server that connects mid-turn adds its tool list to the session again.
+ */
+export const CLI_ENV_DEFAULTS: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
+  CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "10000",
+};
+
+/** The CLI's environment: `base` (the bot's) with the defaults above, and no way into per-use billing. */
+export function cliEnv(base: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = { ...base, CLAUDE_CODE_ENABLE_TASKS: "1" };
+  for (const [key, value] of Object.entries(CLI_ENV_DEFAULTS)) {
+    if (!env[key]?.trim()) env[key] = value;
+  }
+  // the subscription login only: no API key or cloud-provider switch reaches the CLI
+  stripBillingEnv(env);
+  return env;
+}
+
 /** True when the CLI could not find the session it was told to resume. */
 export function isResumeFailure(err: unknown): boolean {
   return (err instanceof Error ? err.message : String(err)).includes("No conversation found with session ID");
@@ -109,9 +132,7 @@ function resultErrors(seen: readonly SDKMessage[]): string[] {
 }
 
 async function stream(run: ClaudeRun, seen: SDKMessage[]): Promise<string | undefined> {
-  const env: Record<string, string> = { ...Deno.env.toObject(), CLAUDE_CODE_ENABLE_TASKS: "1" };
-  // the subscription login only: no API key or cloud-provider switch reaches the CLI
-  stripBillingEnv(env);
+  const env = cliEnv(Deno.env.toObject());
   const fileServers = await projectMcpServers(run.workDir);
   const mcpServers = fileServers || run.extraMcpServers ? { ...fileServers, ...run.extraMcpServers } : undefined;
   const sessionId = run.sessionId?.trim() || undefined;

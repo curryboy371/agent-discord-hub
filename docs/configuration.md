@@ -35,6 +35,7 @@ Optional:
 | `QUERY_TIMEOUT_MINUTES` | `10` | Time limit for one task (minutes). `0` means no limit |
 | `REGISTRY_DB_PATH` | `.bot-data/registry.db` | Location of the channel registry (SQLite) |
 | `SESSION_ASK_TOKENS` · `SESSION_ASK_SNOOZE_HOURS` · `SESSION_TOPIC_CHECK` | see below | [Session question settings](#session-question-settings) |
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` · `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` | see below | [Token-saving settings for Claude](#token-saving-settings-for-claude) |
 
 Each backend reads only its own variables. The variables of a backend that is off are neither read nor checked.
 
@@ -73,6 +74,17 @@ The behavior is described in [Session questions in Usage](usage.md#session-quest
 The defaults are set for plans with a small usage limit (for example Claude Pro). After the prompt cache goes cold, every message reads the whole session again, so the larger the session, the faster the limit is used up. A new session is already about 25,000 to 65,000 tokens before it does anything (instruction files, plugins, tool descriptions). Set `SESSION_ASK_TOKENS` well above the size that `/status` shows right after `/clear`. On a plan with a generous limit, you can raise the value.
 
 To turn the feature off, set both `SESSION_ASK_TOKENS=0` and `SESSION_TOPIC_CHECK=off`. Then there is no judgment task and no question, and messages run exactly as before. `/clear mode:요약하고 비우기` (the "summarize and clear" mode) can still be used in that case. The `세션 크기` ("session size") line of `/status` is shown once the backend has reported the size (before that it shows `알 수 없음` ("unknown")). The judgment and the summary also run on the channel's backend, so the billing protection checks apply to them in the same way.
+
+## Token-saving settings for Claude
+
+The bot passes its own environment to Claude Code, and sets two of Claude Code's variables when `.env` does not. They apply to tasks the bot runs, not to Claude Code in a terminal or an editor.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | `200000` | Session size (tokens) at which Claude Code summarizes the session by itself. At least `100000`. Without it a session grows to the model's full window (up to 1,000,000 tokens), and every request reads the whole session again |
+| `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` | `10000` | Longest time (milliseconds) a task waits for MCP servers before its first turn. Each message starts a new process; a server that connects after the first turn adds its tool list and instructions to the session again on every message (about 9,000 tokens in a setup with 9 servers). Waiting added about 1 second per message there. `0` does not wait |
+
+Both were tried for real with Claude Code 2.1.353: with the wait, a second and third message in a session added no tool list; with a window of `100000`, a session of 170,000 tokens was summarized at the next message and kept its session ID.
 
 ## Billing protection
 
